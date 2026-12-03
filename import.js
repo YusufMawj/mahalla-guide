@@ -25,10 +25,18 @@ module.exports=function(app,pool,H){
   const cnames=[...new Set(rows.map(r=>r.category).filter(v=>v&&String(v).trim()))].map(String);
   const regs=await normKey(vnames,`select v k,r.id,r.name_ar,r.level,r.parent_id from unnest($1::text[]) v join regions r on ar_norm(r.name_ar)=ar_norm(v) where r.level in('city','district','shiyakha','local_unit','village','izba')`);
   const cats=await normKey(cnames,`select v k,c.id,c.name_ar,c.slug from unnest($1::text[]) v join categories c on ar_norm(c.name_ar)=ar_norm(v) or c.slug=v`);
-  // duplicates: phone or normalized name+region
+  const regIds=[...new Set(Object.values(regs).flat().map(r=>r.id))];
+  const names=[...new Set(rows.map(r=>r.activity_name).filter(v=>v&&String(v).trim()))].map(String);
   const phones=[...new Set(rows.map(r=>digits(r.phone)).filter(d=>d.length>=7))];
-  const dupPhone=phones.length?await pool.query(`select id,name_ar,region_id,phone from businesses where state<>'rejected' and regexp_replace(coalesce(phone,''),'\\D','','g')=any($1::text[])`,[phones]):{rows:[]};
-  return{regs,cats,dupPhone:dupPhone.rows}}
+  const dupName={},dupPhone={},dupSim={};
+  if(regIds.length&&names.length){
+   const ex=await pool.query(`select v k,b.id,b.name_ar,b.region_id from unnest($1::text[]) v join businesses b on b.region_id=any($2::int[]) and b.state<>'rejected' and ar_norm(b.name_ar)=ar_norm(v)`,[names,regIds]);
+   for(const r of ex.rows)(dupName[r.k]=dupName[r.k]||[]).push(r);
+   const sim=await pool.query(`select v k,b.id,b.name_ar,b.region_id,similarity(ar_norm(b.name_ar),ar_norm(v)) sim from unnest($1::text[]) v join businesses b on b.region_id=any($2::int[]) and b.state<>'rejected' and similarity(ar_norm(b.name_ar),ar_norm(v))>0.55 and similarity(ar_norm(b.name_ar),ar_norm(v))<0.995 order by v,similarity(ar_norm(b.name_ar),ar_norm(v)) desc`,[names,regIds]);
+   for(const r of sim.rows)if(!dupSim[r.k])dupSim[r.k]=r}
+  if(phones.length){const ph=await pool.query(`select id,name_ar,region_id,regexp_replace(coalesce(phone,''),'\\D','','g') pd from businesses where state<>'rejected' and regexp_replace(coalesce(phone,''),'\\D','','g')=any($1::text[])`,[phones]);
+   for(const r of ph.rows)(dupPhone[r.pd]=dupPhone[r.pd]||[]).push(r)}
+  return{regs,cats,dupName,dupPhone,dupSim}}
  function classify(r,ctx){
   if(!r.activity_name||!String(r.activity_name).trim())return['invalid','اسم النشاط مطلوب (activity_name)'];
   if(String(r.activity_name).length>120)return['invalid','اسم النشاط أطول من 120 حرفًا'];
@@ -88,7 +96,10 @@ module.exports=function(app,pool,H){
    const[st,err,reg,cat]=classify(r,ctx);let status=st||'pending',error=err,mBiz=null;
    if(status==='unknown_geo')nGeo++;else if(status==='unknown_cat')nCat++;else if(status==='invalid')nInv++;
    if(!st&&reg){
-    const dup=await findDup(reg.id,r.activity_name,r.phone,pool);
+    const pd=digits(r.phone);let dup=null;
+    if(pd.length>=7&&(ctx.dupPhone[pd]||[]).some(b=>b.region_id===reg.id)){const b=ctx.dupPhone[pd].find(b=>b.region_id===reg.id);dup={kind:'dup_exact',biz:b,why:'نفس رقم الهاتف في نفس القرية ("'+b.name_ar+'")'}}
+    else if((ctx.dupName[r.activity_name]||[]).some(b=>b.region_id===reg.id)){const b=ctx.dupName[r.activity_name].find(b=>b.region_id===reg.id);dup={kind:'dup_exact',biz:b,why:'نفس الاسم في نفس القرية ("'+b.name_ar+'")'}}
+    else if(ctx.dupSim[r.activity_name]&&ctx.dupSim[r.activity_name].region_id===reg.id){const b=ctx.dupSim[r.activity_name];dup={kind:'dup_possible',biz:b,why:'تشابه الاسم ('+Math.round(+b.sim*100)+'%) مع "'+b.name_ar+'"'}}
     if(dup){status=dup.kind;mBiz=dup.biz.id;error=dup.why;if(dup.kind==='dup_exact')nDup++;else nPos++}}
    await pool.query(`insert into import_rows(batch_id,row_num,raw,status,error,region_id,category_id,match_business_id,decision) values($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
     [bid,r.row_num,JSON.stringify(r),status,error,reg?reg.id:null,cat?cat.id:null,mBiz,status==='pending'?'new':status.startsWith('dup')?'skip':null])}
@@ -134,7 +145,40 @@ module.exports=function(app,pool,H){
   for(let i=0;i<rows.length;i+=50){
    const chunk=rows.slice(i,i+50);const client=await pool.connect();
    try{await client.query('begin');
+    // fast path: batch-insert rows whose decision is "new"
+    const news=chunk.filter(r=>{const dec=r.decision||(r.status==='pending'?'new':'skip');return dec==='new'&&r.region_id&&r.category_id});
+    if(news.length){
+     const rawOf=r=>r.raw;
+     const note=r=>('استيراد جماعي: '+String(b.rows[0].filename||'')+' (دفعة #'+id+', صف '+r.id+')'+(r.raw.source?' | المصدر: '+String(r.raw.source).slice(0,100):'')).slice(0,300);
+     const ver=r=>req.user.role==='super_admin'&&['confirmed_official','موثق'].includes(String(r.raw.verification_status||''));
+     const ins=await client.query(`insert into businesses(region_id,category_id,name_ar,description,address,phone,whatsapp,website,facebook,instagram,lat,lon,state,data_origin,source_note,verified)
+      select region_id,category_id,name_ar,description,address,phone,whatsapp,website,facebook,instagram,lat,lon,'pending','import',note,ver
+      from unnest($1::int[],$2::int[],$3::text[],$4::text[],$5::text[],$6::text[],$7::text[],$8::text[],$9::text[],$10::text[],$11::numeric[],$12::numeric[],$13::text[],$14::bool[])
+        as u(region_id,category_id,name_ar,description,address,phone,whatsapp,website,facebook,instagram,lat,lon,note,ver) returning id`,
+      [news.map(r=>r.region_id),news.map(r=>r.category_id),news.map(r=>String(rawOf(r).activity_name).slice(0,120)),news.map(r=>String(rawOf(r).description||'').slice(0,1000)||null),news.map(r=>String(rawOf(r).address||'').slice(0,300)||null),news.map(r=>String(rawOf(r).phone||'').slice(0,30)||null),news.map(r=>String(rawOf(r).whatsapp||'').slice(0,30)||null),news.map(r=>String(rawOf(r).website||'').slice(0,200)||null),news.map(r=>String(rawOf(r).facebook||'').slice(0,200)||null),news.map(r=>String(rawOf(r).instagram||'').slice(0,200)||null),news.map(r=>rawOf(r).latitude?+rawOf(r).latitude:null),news.map(r=>rawOf(r).longitude?+rawOf(r).longitude:null),news.map(note),news.map(ver)]);
+     const ids=ins.rows.map(x=>x.id);
+     const map=await client.query(`select id,(regexp_match(source_note,'صف (\\d+)'))[1]::bigint rid from businesses where id=any($1::int[])`,[ids]);
+     const byRid={};for(const m of map.rows)byRid[m.rid]=m.id;
+     await client.query(`update import_rows ir set status='imported',business_id=m.bid from (select * from unnest($1::bigint[],$2::int[])) as m(rid,bid) where ir.id=m.rid`,
+      [news.map(r=>r.id),news.map(r=>byRid[r.id]||null)]);
+     for(const r of news){r.business_id=byRid[r.id];imported++}
+     for(const r of news){const raw=r.raw;if(!raw.image_url||!r.business_id||!CLD.cloud)continue;
+      try{const img=await fetch(raw.image_url,{signal:AbortSignal.timeout(12000)});
+       if(!img.ok){await client.query("update import_rows set image_note='image url fetch failed' where id=$1",[r.id]);continue}
+       const ct=img.headers.get('content-type')||'';const buf=Buffer.from(await img.arrayBuffer());
+       if(!ct.startsWith('image/')||!buf.length||buf.length>MAX_IMG_MB*1048576){await client.query("update import_rows set image_note='image url not an image or too large' where id=$1",[r.id]);continue}
+       const ts=Math.floor(Date.now()/1000),folder='mahalla/biz_'+r.business_id;
+       const fd=new FormData();fd.append('file',new Blob([buf],{type:ct}));fd.append('api_key',CLD.key);fd.append('timestamp',ts);fd.append('folder',folder);fd.append('signature',cldSign({folder,timestamp:ts}));
+       const up=await fetch('https://api.cloudinary.com/v1_1/'+CLD.cloud+'/image/upload',{method:'POST',body:fd,signal:AbortSignal.timeout(30000)});
+       const uj=await up.json();
+       if(up.ok&&uj.public_id&&['jpg','jpeg','png','webp','heic','heif'].includes(String(uj.format||'').toLowerCase())){
+        await client.query(`insert into activity_images(business_id,public_id,url,format,bytes,width,height,alt_text,is_primary,display_order,uploaded_by,uploader_label,status) values($1,$2,$3,$4,$5,$6,$7,$8,true,0,$9,'import','pending')`,
+         [r.business_id,uj.public_id,uj.secure_url,String(uj.format).toLowerCase(),uj.bytes||null,uj.width||null,uj.height||null,String(raw.activity_name).slice(0,200),req.user.id]);
+        await client.query("update import_rows set image_note='image imported' where id=$1",[r.id])}
+       else await client.query("update import_rows set image_note='cloudinary upload failed' where id=$1",[r.id])}
+      catch(ie){await client.query("update import_rows set image_note='image fetch error' where id=$1",[r.id]).catch(()=>{})}}}
     for(const r of chunk){
+     if(news.includes(r))continue;
      try{
       const raw=r.raw;const dec=r.decision||(r.status==='pending'?'new':'skip');
       if(dec==='skip'||!r.region_id||!r.category_id){await client.query("update import_rows set status='skipped' where id=$1",[r.id]);skipped++;continue}
@@ -148,7 +192,7 @@ module.exports=function(app,pool,H){
       const ins=await client.query(`insert into businesses(region_id,category_id,name_ar,description,address,phone,whatsapp,website,facebook,instagram,lat,lon,state,data_origin,source_note,verified)
         values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'pending','import',$13,$14) returning id`,
         [r.region_id,r.category_id,String(raw.activity_name).slice(0,120),String(raw.description||'').slice(0,1000)||null,String(raw.address||'').slice(0,300)||null,String(raw.phone||'').slice(0,30)||null,String(raw.whatsapp||'').slice(0,30)||null,String(raw.website||'').slice(0,200)||null,String(raw.facebook||'').slice(0,200)||null,String(raw.instagram||'').slice(0,200)||null,raw.latitude?+raw.latitude:null,raw.longitude?+raw.longitude:null,
-         ('استيراد جماعي: '+String(b.rows[0].filename||'')+' (دفعة #'+id+')'+(raw.source?' | المصدر: '+String(raw.source).slice(0,120):'')).slice(0,300),
+         ('استيراد جماعي: '+String(b.rows[0].filename||'')+' (دفعة #'+id+', صف '+r.id+')'+(raw.source?' | المصدر: '+String(raw.source).slice(0,100):'')).slice(0,300),
          req.user.role==='super_admin'&&['confirmed_official','موثق'].includes(String(raw.verification_status||''))]);
       await client.query("update import_rows set status='imported',business_id=$2 where id=$1",[r.id,ins.rows[0].id]);imported++;
       if(raw.image_url&&CLD.cloud){
