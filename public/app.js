@@ -251,7 +251,7 @@ async function mediaPage(){setSEO('إدارة صور الأنشطة');const me=a
  <span class="note">#${i.id} · ${esc(String(i.created_at).slice(0,10))} · ${esc(i.uploader_email||i.uploader_label||'')} ${i.bytes?'· '+Math.round(i.bytes/1024)+'KB':''}</span><br>
  ${P('media.review')&&i.status!=='approved'?`<button class="p" data-ap="${i.id}">اعتماد</button> `:''}${P('media.review')&&i.status!=='rejected'?`<button data-rj="${i.id}">رفض</button> `:''}${P('media.edit')&&!i.is_primary?`<button data-mp="${i.id}">★ رئيسية</button> `:''}${P('media.delete')?`<button data-md="${i.id}">حذف</button>`:''}</div>`;
  app.innerHTML=`<h2>إدارة صور الأنشطة</h2>${adminNav()}
- <p>${['pending','approved','rejected',''].map(s=>`<a class="btn" href="#/admin/media${s?'?st='+s:''}">${s?MST[s]:'الكل'}</a>`).join(' ')}</p>
+ <p>${['pending','approved','rejected','all'].map(s=>`<a class="btn" href="#/admin/media?st=${s}">${MST[s]||'الكل'}</a>`).join(' ')}</p>
  <p class="note">${r.j.length} صورة</p>
  <div class="grid">${r.j.map(card).join('')||'<div class="empty">لا صور هنا</div>'}</div><p id="mmsg" class="note"></p>`;
  const act=async(id,fn)=>{const rr=await fn();if(rr.s===200||rr.s===204)mediaPage();else $('#mmsg').textContent='تعذر ('+rr.s+')'};
