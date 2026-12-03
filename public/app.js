@@ -8,15 +8,15 @@ const badge=s=>`<span class="badge b-${esc(s)}">${esc(ST[s]||s)}</span>`;
 if(localStorage.getItem('theme')==='dark')document.documentElement.dataset.theme='dark';
 $('#theme').onclick=()=>{const d=document.documentElement;d.dataset.theme=d.dataset.theme==='dark'?'':'dark';localStorage.setItem('theme',d.dataset.theme||'light')};
 function setSEO(t,d){document.title=t+' | دليل المحلة الكبرى';if(d)document.querySelector('meta[name=description]').content=d}
-function bizCard(b){return `<div class="card"><h3>${esc(b.name_ar)}</h3><p class="note">${esc(b.address||'')}</p>${b.phone?`<a class="btn" href="tel:${esc(b.phone)}">اتصال</a>`:''}</div>`}
+function bizCard(b){return `<div class="card"><h3><a href="#/b/${b.id}">${esc(b.name_ar)}</a>${b.verified?' <span class="badge b-confirmed_official">نشاط موثق</span>':''}</h3><p class="note">${esc(b.address||'')}</p>${b.phone?`<a class="btn" href="tel:${esc(b.phone)}">اتصال</a>`:''}</div>`}
 async function home(){setSEO('الرئيسية');
- const units=await api('/regions?level=local_unit');
+ const units=await api('/regions?level=local_unit'),cats=await api('/categories');
  app.innerHTML=`<section class="hero"><h1>دليل المحلة الكبرى</h1><p>مدينة ومركز المحلة الكبرى – محافظة الغربية</p>
  <form class="search" id="sf" style="max-width:none"><input id="q" placeholder="ابحث: صيدلية، سباك، اسم قرية..." aria-label="بحث"><select id="vsel"><option value="">كل القرى والمناطق</option>${units.map(u=>`<option value="${u.id}">${esc(u.name_ar)}</option>`).join('')}</select><button class="p" type="submit">بحث</button></form></section>
- <h2>الأقسام الرئيسية</h2><div class="cats">${CATS.map(c=>`<a class="card" href="#/search/${encodeURIComponent(c)}">${c}</a>`).join('')}</div>
+ <h2>الأقسام الرئيسية</h2><div class="cats">${cats.map(c=>`<a class="card" href="#/cat/${c.id}">${esc(c.name_ar)}</a>`).join('')}</div>
  <h2>الوحدات المحلية بمركز المحلة الكبرى</h2><div class="grid">${units.map(u=>`<a class="card" href="#/r/${u.id}"><h3>${esc(u.name_ar)}</h3>${badge(u.status)}</a>`).join('')}</div>
  <h2>أحدث الإضافات</h2><div id="latest" class="empty">جارٍ التحميل…</div>
- <h2>الخريطة التفاعلية</h2><div class="empty">الخريطة قيد الإنشاء. لن تُعرض حدود إدارية قبل توفر بيانات موثقة ومرخصة.</div>
+ <h2>الخريطة التفاعلية</h2><p><a class="btn" href="#/map">افتح الخريطة</a></p>
  <p style="text-align:center"><a class="btn" href="#/add">أضف نشاطك التجاري</a></p>`;
  $('#sf').onsubmit=e=>{e.preventDefault();const v=$('#vsel').value,q=$('#q').value.trim();location.hash=q?'#/search/'+encodeURIComponent(q):v?'#/r/'+v:'#/'};
  const bs=await api('/businesses');$('#latest').className=bs.length?'grid':'empty';$('#latest').innerHTML=bs.length?bs.slice(-6).map(bizCard).join(''):'لا توجد أنشطة منشورة بعد. كن أول من يضيف نشاطه، وسيُنشر بعد مراجعة الإدارة.'}
@@ -33,13 +33,46 @@ async function region(id){const r=await api('/regions/'+id);if(r.error){app.inne
 async function search(q){setSEO('بحث: '+q);const r=await api('/search?q='+encodeURIComponent(q));
  app.innerHTML=`<h2>نتائج البحث عن «${esc(q)}»</h2>${r.message?`<div class="empty">${esc(r.message)}. جرّب اسم قرية أو أضف النشاط.</div>`:''}
  <div class="grid">${r.regions.map(x=>`<a class="card" href="#/r/${x.id}"><h3>${esc(x.name_ar)}</h3>${badge(x.status)}</a>`).join('')}${r.businesses.map(bizCard).join('')}</div>`}
-async function add(){setSEO('أضف نشاطك');const vs=await api('/regions?level=village'),us=await api('/regions?level=local_unit');
+async function add(){setSEO('أضف نشاطك');const vs=await api('/regions?level=village'),us=await api('/regions?level=local_unit'),cats=await api('/categories');
  const pre=new URLSearchParams((location.hash.split('?')[1]||'')).get('region')||'';
  app.innerHTML=`<h2>أضف نشاطك التجاري</h2><p class="note">يُراجع طلبك من الإدارة قبل النشر، ولا يظهر مباشرة.</p>
- <form id="af"><input name="name_ar" placeholder="اسم النشاط" required maxlength="120"><select name="region_id" required><option value="">اختر القرية أو الوحدة</option>${[...us,...vs].map(v=>`<option value="${v.id}" ${String(v.id)===pre?'selected':''}>${esc(v.name_ar)}</option>`).join('')}</select><input name="address" placeholder="العنوان"><input name="phone" placeholder="رقم الهاتف" inputmode="tel"><button class="p">إرسال للمراجعة</button><p id="msg"></p></form>`;
- $('#af').onsubmit=async e=>{e.preventDefault();const f=Object.fromEntries(new FormData(e.target));f.region_id=+f.region_id;
+ <form id="af"><input name="name_ar" placeholder="اسم النشاط" required maxlength="120"><select name="region_id" required><option value="">اختر القرية أو الوحدة</option>${[...us,...vs].map(v=>`<option value="${v.id}" ${String(v.id)===pre?'selected':''}>${esc(v.name_ar)}</option>`).join('')}</select><select name="category_id"><option value="">القسم</option>${cats.map(c=>`<option value="${c.id}">${esc(c.name_ar)}</option>`).join('')}</select><input name="address" placeholder="العنوان"><textarea name="description" placeholder="وصف مختصر" maxlength="1000"></textarea><input name="phone" placeholder="رقم الهاتف" inputmode="tel"><button class="p">إرسال للمراجعة</button><p id="msg"></p></form>`;
+ $('#af').onsubmit=async e=>{e.preventDefault();const f=Object.fromEntries(new FormData(e.target));f.region_id=+f.region_id;f.category_id=f.category_id?+f.category_id:undefined;
   const r=await fetch('/api/submissions',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(f)});$('#msg').textContent=r.ok?'تم الإرسال، سيظهر بعد موافقة الإدارة.':'تعذر الإرسال، راجع البيانات.'}}
 function about(){setSEO('عن الدليل');app.innerHTML=`<h2>عن الدليل</h2><p>دليل رقمي لمدينة ومركز المحلة الكبرى. نسجّل مصدر كل قرية وتاريخ التحقق منها، ونفصل بين البيانات الموثقة والمنقولة والتي تنتظر المراجعة. لا نعرض تقييمات أو أنشطة وهمية.</p>`}
+
+async function bizPage(id){const b=await api('/businesses/'+id);if(b.error){app.innerHTML='<div class="empty">النشاط غير موجود أو لم يُنشر بعد</div>';return}
+ setSEO(b.name_ar,b.description||('نشاط في '+b.region_name));const OP={open:'يعمل',temporarily_closed:'مغلق مؤقتًا',closed:'مغلق نهائيًا'};
+ const ld={'@context':'https://schema.org','@type':'LocalBusiness',name:b.name_ar,address:{'@type':'PostalAddress',streetAddress:b.address||'',addressLocality:b.region_name,addressCountry:'EG'},telephone:b.phone||undefined};
+ app.innerHTML=`<h1>${esc(b.name_ar)} ${b.verified?'<span class="badge b-confirmed_official">نشاط موثق</span>':''}</h1><p>${esc(b.category_name||'')} · <a href="#/r/${b.region_id}">${esc(b.region_name)}</a> · ${OP[b.operating]}</p>
+ <p>${esc(b.description||'')}</p><p>${esc(b.address||'')}</p><p>${b.hours?'ساعات العمل: '+esc(b.hours):''}</p>
+ <p>${b.phone?`<a class="btn" href="tel:${esc(b.phone)}">اتصال</a> `:''}${b.whatsapp?`<a class="btn" href="https://wa.me/${esc(String(b.whatsapp).replace(/\D/g,''))}" rel="noopener">واتساب</a> `:''}${b.lat!=null?`<a class="btn" href="https://www.openstreetmap.org/?mlat=${+b.lat}&mlon=${+b.lon}#map=17/${+b.lat}/${+b.lon}" rel="noopener" target="_blank">الاتجاهات</a>`:''}</p>
+ <p class="note">آخر تحديث: ${esc(String(b.updated_at).slice(0,10))} · مصدر البيانات: ${esc(b.data_origin)}</p>`;
+ const sc=document.createElement('script');sc.type='application/ld+json';sc.textContent=JSON.stringify(ld);document.head.appendChild(sc)}
+async function cat(id){const cs=await api('/categories'),c=cs.find(x=>x.id===id);setSEO(c?c.name_ar:'قسم');const bs=await api('/businesses?category='+id);
+ app.innerHTML=`<h2>${esc(c?c.name_ar:'')}</h2>${bs.length?`<div class="grid">${bs.map(bizCard).join('')}</div>`:'<div class="empty">لا توجد أنشطة منشورة في هذا القسم بعد.</div>'}`}
+async function mapPage(){setSEO('الخريطة');const d=await api('/map');
+ app.innerHTML=`<h2>الخريطة</h2><p class="note">${esc(d.note)}. لا تُرسم حدود إدارية.</p><div id="map" style="height:70vh;border-radius:12px"></div>`;
+ await loadLeaflet();const m=L.map('map').setView([31.0,31.13],11);L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:18,attribution:'© مساهمو OpenStreetMap'}).addTo(m);
+ d.points.forEach(p=>L.marker([p.lat,p.lon]).addTo(m).bindPopup(`<a href="#/r/${p.id}">${esc(p.name_ar)}</a><br>${esc(ST[p.status]||'')}`));
+ d.businesses.forEach(p=>L.marker([p.lat,p.lon]).addTo(m).bindPopup(`<a href="#/b/${p.id}">${esc(p.name_ar)}</a>`))}
+function loadLeaflet(){return new Promise(r=>{if(window.L)return r();const l=document.createElement('link');l.rel='stylesheet';l.href='/vendor/leaflet.css';document.head.appendChild(l);const s=document.createElement('script');s.src='/vendor/leaflet.js';s.onload=r;document.head.appendChild(s)})}
+const tok=()=>sessionStorage.getItem('tk');
+const aapi=(p,o={})=>fetch('/api'+p,{...o,headers:{'content-type':'application/json',authorization:'Bearer '+tok()},body:o.body&&JSON.stringify(o.body)}).then(async r=>({s:r.status,j:await r.json().catch(()=>null)}));
+async function admin(){setSEO('لوحة الإدارة');
+ if(!tok()){app.innerHTML=`<h2>دخول الإدارة</h2><form id="lf"><input name="email" type="email" placeholder="البريد" required autocomplete="username"><input name="password" type="password" placeholder="كلمة المرور" required autocomplete="current-password"><button class="p">دخول</button><p id="msg"></p></form>`;
+  $('#lf').onsubmit=async e=>{e.preventDefault();const f=Object.fromEntries(new FormData(e.target));const r=await fetch('/api/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(f)});const j=await r.json();if(r.ok){sessionStorage.setItem('tk',j.token);admin()}else $('#msg').textContent='بيانات الدخول غير صحيحة'};return}
+ const me=await aapi('/admin/me');if(me.s!==200){sessionStorage.removeItem('tk');return admin()}
+ const pend=(await aapi('/admin/pending')).j||[],all=(await aapi('/admin/businesses')).j||[];const isAdm=['super_admin','admin'].includes(me.j.role);
+ app.innerHTML=`<h2>لوحة الإدارة <small class="note">${esc(me.j.email)} · ${esc(me.j.role)}</small></h2><p><button class="p" id="lo">خروج</button> ${isAdm?'<a class="btn" id="exp" href="#">تصدير الجغرافيا CSV</a> <a class="btn" href="#/admin/audit">سجل التدقيق</a>':''}</p>
+ <h3>طلبات بانتظار المراجعة (${pend.length})</h3><div class="grid">${pend.map(b=>`<div class="card"><h3>${esc(b.name_ar)}</h3><p class="note">${esc(b.address||'')} ${esc(b.phone||'')}</p><button class="p" data-a="approve" data-id="${b.id}">اعتماد</button> <button data-a="reject" data-id="${b.id}">رفض</button></div>`).join('')||'<div class="empty">لا توجد طلبات</div>'}</div>
+ <h3>الأنشطة (${all.length})</h3><div class="grid">${all.map(b=>`<div class="card"><h3>${esc(b.name_ar)}</h3><span class="badge">${esc(b.state)}</span> ${b.verified?'موثق':''}</div>`).join('')||'<div class="empty">لا توجد أنشطة</div>'}</div>
+ <h3>إضافة نشاط</h3><form id="nf"><input name="name_ar" placeholder="الاسم" required><input name="region_id" type="number" placeholder="رقم القرية/المنطقة" required><input name="address" placeholder="العنوان"><input name="phone" placeholder="الهاتف"><input name="source_note" placeholder="مصدر المعلومة (مطلوب)" required><button class="p">حفظ ونشر</button><p id="m2"></p></form>`;
+ $('#lo').onclick=()=>{sessionStorage.removeItem('tk');admin()};
+ document.querySelectorAll('[data-a]').forEach(b=>b.onclick=async()=>{await aapi(`/admin/businesses/${b.dataset.id}/${b.dataset.a}`,{method:'POST'});admin()});
+ $('#nf').onsubmit=async e=>{e.preventDefault();const f=Object.fromEntries(new FormData(e.target));f.region_id=+f.region_id;const r=await aapi('/admin/businesses',{method:'POST',body:f});$('#m2').textContent=r.s===201?'تم':'تعذر الحفظ ('+r.s+')';if(r.s===201)admin()};
+ const ex=$('#exp');if(ex)ex.onclick=async ev=>{ev.preventDefault();const r=await fetch('/api/admin/export.csv',{headers:{authorization:'Bearer '+tok()}});const u=URL.createObjectURL(await r.blob());const a=document.createElement('a');a.href=u;a.download='geo.csv';a.click()}}
+async function audit(){const r=await aapi('/admin/audit');app.innerHTML=`<h2>سجل التدقيق</h2><div class="grid">${(r.j||[]).map(x=>`<div class="card">${esc(x.action)} · ${esc(x.table_name)} #${x.row_id}<br><span class="note">${esc(String(x.at).slice(0,19))}</span></div>`).join('')||'<div class="empty">لا يوجد</div>'}</div>`}
 function route(){const h=location.hash.slice(1)||'/';const[p]=h.split('?');const m=p.split('/');
- if(p==='/')home();else if(m[1]==='villages')villages();else if(m[1]==='r')region(+m[2]);else if(m[1]==='search')search(decodeURIComponent(m[2]||''));else if(m[1]==='add')add();else if(m[1]==='about')about();else home()}
+ if(p==='/')home();else if(m[1]==='villages')villages();else if(m[1]==='r')region(+m[2]);else if(m[1]==='search')search(decodeURIComponent(m[2]||''));else if(m[1]==='add')add();else if(m[1]==='about')about();else if(m[1]==='b')bizPage(+m[2]);else if(m[1]==='cat')cat(+m[2]);else if(m[1]==='map')mapPage();else if(m[1]==='admin'&&m[2]==='audit')audit();else if(m[1]==='admin')admin();else home()}
 addEventListener('hashchange',route);route();
