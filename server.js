@@ -8,7 +8,7 @@ module.exports=function build(pool,secret,base){const app=make(pool,secret);cons
  const page=(title,desc,body,ld)=>`<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escH(title)}</title><meta name="description" content="${escH(desc)}"><link rel="stylesheet" href="/style.css">${ld?`<script type="application/ld+json">${JSON.stringify(ld)}</script>`:''}</head><body><header class="top"><a class="logo" href="/">دليل المحلة الكبرى</a></header><main style="max-width:720px;margin:auto;padding:16px">${body}</main></body></html>`;
  const STXT={confirmed_official:'موثق من مصدر رسمي',reported_secondary:'وارد من مصدر ثانوي (قيد التحقق)',unverified:'غير موثق'};
  outer.get('/region/:id',async(q,r)=>{const id=parseInt(q.params.id);if(!id)return r.status(400).send('bad id');
-  const x=await pool.query(`select r.id,r.level,r.name_ar,r.status,p.name_ar parent from regions r left join regions p on p.id=r.parent_id where r.id=$1 and r.level in('village','local_unit','city','district')`,[id]);
+  const x=await pool.query(`select r.id,r.level,r.name_ar,r.status,p.name_ar parent from regions r left join regions p on p.id=r.parent_id where r.id=$1 and r.level in('village','local_unit','city','district','shiyakha')`,[id]);
   if(!x.rows[0])return r.status(404).type('html').send(page('غير موجود','',`<h1>غير موجود</h1>`));
   const v=x.rows[0];const bz=await pool.query(`select id,name_ar,address from businesses where region_id=$1 and state='published' order by id limit 50`,[id]);
   const src=await pool.query(`select s.title,s.url from region_sources rs join sources s on s.id=rs.source_id where rs.region_id=$1`,[id]);
@@ -23,12 +23,12 @@ module.exports=function build(pool,secret,base){const app=make(pool,secret);cons
   r.type('html').send(page(`${b.name_ar} - ${b.region_name} | دليل المحلة الكبرى`,desc,
    `<h1>${escH(b.name_ar)}</h1><p class="note">${escH(b.cat||'')} - <a href="/region/${b.region_id}">${escH(b.region_name)}</a></p>${b.verified?'<p>نشاط موثق من إدارة الدليل</p>':''}${b.description?`<p>${escH(b.description)}</p>`:''}${b.address?`<p>العنوان: ${escH(b.address)}</p>`:''}${b.phone?`<p>الهاتف: <a href="tel:${escH(b.phone)}">${escH(b.phone)}</a></p>`:''}${b.hours?`<p>المواعيد: ${escH(b.hours)}</p>`:''}<p><a href="/#/b/${b.id}">فتح الصفحة التفاعلية</a></p>`,
    {'@context':'https://schema.org','@type':'LocalBusiness','name':b.name_ar,'address':b.address||undefined,'telephone':b.phone||undefined,'areaServed':b.region_name}))});
- outer.get('/sitemap.xml',async(q,r)=>{const x=await pool.query("select id from regions where level in('local_unit','village') order by id");
+ outer.get('/sitemap.xml',async(q,r)=>{const x=await pool.query("select id from regions where level in('local_unit','village','district','shiyakha') order by id");
   const bz=await pool.query("select id from businesses where state='published' order by id");
   r.type('xml').send(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>${base}/</loc></url>${x.rows.map(v=>`<url><loc>${base}/region/${v.id}</loc></url>`).join('')}${bz.rows.map(b=>`<url><loc>${base}/business/${b.id}</loc></url>`).join('')}</urlset>`)});
  outer.use(app);outer.use(express.static(path.join(__dirname,'public')));return outer};
 async function boot(pool){const fs=require('fs');
- for(const f of ['db/migration_002.sql','db/coords_002.sql'])await pool.query(fs.readFileSync(path.join(__dirname,f),'utf8'));
+ for(const f of ['db/migration_002.sql','db/coords_002.sql','db/migration_003.sql','db/migration_004.sql'])await pool.query(fs.readFileSync(path.join(__dirname,f),'utf8'));
  const e=process.env.ADMIN_EMAIL,h=process.env.ADMIN_PASSWORD_HASH;
  if(e&&h)await pool.query("insert into users(email,password_hash,role) values($1,$2,'super_admin') on conflict (email) do update set password_hash=excluded.password_hash,role='super_admin'",[e,h]);}
 module.exports.boot=boot;
