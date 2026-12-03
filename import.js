@@ -13,8 +13,8 @@ module.exports=function(app,pool,H){
  async function matchRows(rows){
   const vnames=[...new Set(rows.map(r=>r.village_name).filter(v=>v&&String(v).trim()))].map(String);
   const cnames=[...new Set(rows.map(r=>r.category).filter(v=>v&&String(v).trim()))].map(String);
-  const regs=await normKey(vnames,`select id,name_ar k,level,parent_id from regions where level in('city','district','shiyakha','local_unit','village','izba') and ar_norm(name_ar)=ar_norm(any($1::text[]))`);
-  const cats=await normKey(cnames,`select id,name_ar k,slug from categories where ar_norm(name_ar)=ar_norm(any($1::text[])) or slug=any($1)`);
+  const regs=await normKey(vnames,`select v k,r.id,r.name_ar,r.level,r.parent_id from unnest($1::text[]) v join regions r on ar_norm(r.name_ar)=ar_norm(v) where r.level in('city','district','shiyakha','local_unit','village','izba')`);
+  const cats=await normKey(cnames,`select v k,c.id,c.name_ar,c.slug from unnest($1::text[]) v join categories c on ar_norm(c.name_ar)=ar_norm(v) or c.slug=v`);
   // duplicates: phone or normalized name+region
   const phones=[...new Set(rows.map(r=>digits(r.phone)).filter(d=>d.length>=7))];
   const dupPhone=phones.length?await pool.query(`select id,name_ar,region_id,phone from businesses where state<>'rejected' and regexp_replace(coalesce(phone,''),'\\D','','g')=any($1::text[])`,[phones]):{rows:[]};
