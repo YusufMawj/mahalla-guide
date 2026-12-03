@@ -12,12 +12,13 @@ function bizCard(b){return `<div class="card"><h3><a href="#/b/${b.id}">${esc(b.
 async function home(){setSEO('الرئيسية');
  const units=await api('/regions?level=local_unit'),cats=await api('/categories');
  app.innerHTML=`<section class="hero"><h1>دليل المحلة الكبرى</h1><p>مدينة ومركز المحلة الكبرى – محافظة الغربية</p>
- <form class="search" id="sf" style="max-width:none"><input id="q" placeholder="ابحث: صيدلية، سباك، اسم قرية..." aria-label="بحث"><select id="vsel"><option value="">كل القرى والمناطق</option>${units.map(u=>`<option value="${u.id}">${esc(u.name_ar)}</option>`).join('')}</select><button class="p" type="submit">بحث</button></form></section>
+ <form class="search" id="sf" style="max-width:none"><input id="q" list="sugg" autocomplete="off" placeholder="ابحث: صيدلية، سباك، اسم قرية..." aria-label="بحث"><select id="vsel"><option value="">كل القرى والمناطق</option>${units.map(u=>`<option value="${u.id}">${esc(u.name_ar)}</option>`).join('')}</select><button class="p" type="submit">بحث</button></form></section>
  <h2>الأقسام الرئيسية</h2><div class="cats">${cats.map(c=>`<a class="card" href="#/cat/${c.id}">${esc(c.name_ar)}</a>`).join('')}</div>
  <h2>الوحدات المحلية بمركز المحلة الكبرى</h2><div class="grid">${units.map(u=>`<a class="card" href="#/r/${u.id}"><h3>${esc(u.name_ar)}</h3>${badge(u.status)}</a>`).join('')}</div>
  <h2>أحدث الإضافات</h2><div id="latest" class="empty">جارٍ التحميل…</div>
  <h2>الخريطة التفاعلية</h2><p><a class="btn" href="#/map">افتح الخريطة</a></p>
  <p style="text-align:center"><a class="btn" href="#/add">أضف نشاطك التجاري</a></p>`;
+
  $('#sf').onsubmit=e=>{e.preventDefault();const v=$('#vsel').value,q=$('#q').value.trim();location.hash=q?'#/search/'+encodeURIComponent(q):v?'#/r/'+v:'#/'};
  const bs=await api('/businesses');$('#latest').className=bs.length?'grid':'empty';$('#latest').innerHTML=bs.length?bs.slice(-6).map(bizCard).join(''):'لا توجد أنشطة منشورة بعد. كن أول من يضيف نشاطه، وسيُنشر بعد مراجعة الإدارة.'}
 async function villages(){setSEO('القرى');const vs=await api('/regions?level=village');
@@ -76,3 +77,4 @@ async function audit(){const r=await aapi('/admin/audit');app.innerHTML=`<h2>س�
 function route(){const h=location.hash.slice(1)||'/';const[p]=h.split('?');const m=p.split('/');
  if(p==='/')home();else if(m[1]==='villages')villages();else if(m[1]==='r')region(+m[2]);else if(m[1]==='search')search(decodeURIComponent(m[2]||''));else if(m[1]==='add')add();else if(m[1]==='about')about();else if(m[1]==='b')bizPage(+m[2]);else if(m[1]==='cat')cat(+m[2]);else if(m[1]==='map')mapPage();else if(m[1]==='admin'&&m[2]==='audit')audit();else if(m[1]==='admin')admin();else home()}
 addEventListener('hashchange',route);route();
+let sgT;document.addEventListener('input',e=>{if(e.target.id!=='q')return;clearTimeout(sgT);const q=e.target.value.trim();if(q.length<2)return;sgT=setTimeout(async()=>{try{const s=await api('/search/suggest?q='+encodeURIComponent(q));$('#sugg').innerHTML=s.map(x=>`<option value="${esc(x.name_ar)}">`).join('')}catch{}},250)});

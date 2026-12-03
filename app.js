@@ -21,6 +21,13 @@ module.exports=function make(pool,secret){
   const bz=await pool.query(`select id,name_ar,region_id,address,phone from businesses where state='published' and ar_norm(name_ar) like '%'||ar_norm($1)||'%' limit 20`,[q]);
   res.json({regions:rg.rows,businesses:bz.rows,message:(rg.rows.length+bz.rows.length)?null:'لا توجد نتائج'})});
  app.get('/api/businesses',async(req,res)=>{const r=await pool.query(`select id,name_ar,region_id,address,phone,data_origin,updated_at,operating,verified from businesses where state='published' and ($1::int is null or region_id=$1) and ($2::int is null or category_id=$2) order by id limit 100`,[req.query.region||null,req.query.category||null]);res.json(r.rows)});
+ // as-you-type suggestions: pg_trgm typo tolerance when available, LIKE fallback otherwise
+ let hasTrgm;
+ app.get('/api/search/suggest',async(req,res)=>{const q=String(req.query.q||'').trim().slice(0,60);if(q.length<2)return res.json([]);
+  if(hasTrgm!==false)try{const r=await pool.query(`select id,name_ar,kind from (select id,name_ar,'region' kind,similarity(name_norm,ar_norm($1)) s from regions where level in('local_unit','village','city','district') and name_norm%ar_norm($1) union all select b.id,b.name_ar,'business',similarity(ar_norm(b.name_ar),ar_norm($1)) from businesses b where b.state='published' and ar_norm(b.name_ar)%ar_norm($1)) t order by t.s desc limit 8`,[q]);
+   hasTrgm=true;return res.json(r.rows)}catch(e){if(e.code!=='42883')throw e;hasTrgm=false}
+  const r=await pool.query(`select id,name_ar,kind from (select id,name_ar,'region' kind from regions where level in('local_unit','village','city','district') and name_norm like '%'||ar_norm($1)||'%' union all select id,name_ar,'business' from businesses where state='published' and ar_norm(name_ar) like '%'||ar_norm($1)||'%') t limit 8`,[q]);
+  res.json(r.rows)});
  // community submission: always pending
  app.post('/api/submissions',subLimit,async(req,res)=>{const{name_ar,region_id,address,phone,category_id,description}=req.body||{};
   if(!name_ar||typeof name_ar!=='string'||name_ar.length>120||!Number.isInteger(region_id))return res.status(400).json({error:'invalid'});
