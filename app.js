@@ -3,7 +3,7 @@ function hashPw(pw){const s=crypto.randomBytes(16).toString('hex');return s+':'+
 function checkPw(pw,h){const[s,x]=h.split(':');const y=crypto.scryptSync(pw,s,64).toString('hex');return crypto.timingSafeEqual(Buffer.from(x),Buffer.from(y))}
 module.exports=function make(pool,secret){
  if(!secret)throw new Error('SESSION_SECRET required');
- const app=express();app.set('trust proxy',1);app.disable('x-powered-by');app.use(express.json({limit:'50kb'}));
+ const app=express();app.set('trust proxy',1);app.disable('x-powered-by');app.use('/api/admin/import/preview',express.json({limit:'10mb'}));app.use(express.json({limit:'50kb'}));
  const sign=p=>{const b=Buffer.from(JSON.stringify({...p,exp:Date.now()+8*3600e3})).toString('base64url');return b+'.'+crypto.createHmac('sha256',secret).update(b).digest('base64url')};
  const verify=t=>{try{const[b,m]=t.split('.');const e=crypto.createHmac('sha256',secret).update(b).digest('base64url');if(m.length!==e.length||!crypto.timingSafeEqual(Buffer.from(m),Buffer.from(e)))return null;const p=JSON.parse(Buffer.from(b,'base64url'));return p.exp>Date.now()?p:null}catch{return null}};
  const auth=(...roles)=>(req,res,next)=>{const p=verify((req.headers.authorization||'').replace('Bearer ',''));if(!p)return res.status(401).json({error:'unauthorized'});if(roles.length&&!roles.includes(p.role))return res.status(403).json({error:'forbidden'});req.user=p;next()};
@@ -46,7 +46,7 @@ module.exports=function make(pool,secret){
   await pool.query("insert into audit_log(user_id,table_name,action,ip) values($1,'auth','login_ok',$2)",[r.rows[0].id,req.ip||null]).catch(()=>{});
   res.json({token:sign({id:r.rows[0].id,role:r.rows[0].role,mcp:r.rows[0].must_change_password||undefined})})});
  // ---- Phase 2: RBAC + admin management
- const LEGACY={super_admin:['*'],admin:['users.view','geo.view','geo.add_city','geo.edit_city','geo.delete_city','geo.add_village','geo.edit_village','geo.delete_village','geo.manage_districts','geo.import_export','biz.view','biz.add','biz.edit','biz.delete','biz.approve','biz.reject','biz.review','content.categories','content.images','content.business_data','content.pages','reports.audit','reports.export','reports.stats','system.settings','system.backups'],moderator:['biz.view','biz.review','biz.approve','biz.reject','reports.stats'],village_editor:['biz.view','biz.review','biz.approve','biz.reject','biz.add','biz.edit'],business_owner:[],viewer:['geo.view','biz.view','reports.stats'],custom:[]};
+ const LEGACY={super_admin:['*'],admin:['users.view','geo.view','geo.add_city','geo.edit_city','geo.delete_city','geo.add_village','geo.edit_village','geo.delete_village','geo.manage_districts','geo.import_export','biz.view','biz.add','biz.edit','biz.delete','biz.approve','biz.reject','biz.review','content.categories','content.images','content.business_data','content.pages','reports.audit','reports.export','reports.stats','system.settings','system.backups','activities.import','activities.import.preview','activities.import.execute','activities.import.update_existing','activities.import.rollback','activities.import.history','activities.export'],moderator:['biz.view','biz.review','biz.approve','biz.reject','reports.stats'],village_editor:['biz.view','biz.review','biz.approve','biz.reject','biz.add','biz.edit'],business_owner:[],viewer:['geo.view','biz.view','reports.stats'],custom:[]};
  const loadUser=async id=>(await pool.query('select id,email,name,role,role_id,status,must_change_password,extra_perms,denied_perms from users where id=$1',[id])).rows[0];
  const effPerms=async u=>{if(u.role==='super_admin')return new Set(['*']);let base=LEGACY[u.role]||[];
   if(u.role_id){const r=await pool.query('select perms from roles where id=$1',[u.role_id]);if(r.rows[0])base=r.rows[0].perms}
@@ -61,7 +61,7 @@ module.exports=function make(pool,secret){
  const STATUSES=['confirmed_official','reported_secondary','unverified','under_review','rejected','needs_correction'];
  const CLD={cloud:process.env.CLOUDINARY_CLOUD_NAME||'',key:process.env.CLOUDINARY_API_KEY||'',secret:process.env.CLOUDINARY_API_SECRET||''};
  const MAX_IMGS=+(process.env.MAX_IMAGES||10),MAX_IMG_MB=+(process.env.MAX_IMAGE_MB||5);
- const IMG_FMTS=['jpg','jpeg','png','webp'];
+ const IMG_FMTS=['jpg','jpeg','png','webp','heic','heif'];
  const cloudOk=()=>CLD.cloud&&CLD.key&&CLD.secret;
  const cldSign=o=>{const s=Object.keys(o).sort().map(k=>k+'='+o[k]).join('&');return crypto.createHash('sha1').update(s+CLD.secret).digest('hex')};
  const optUser=async req=>{const pl=verify((req.headers.authorization||'').replace('Bearer ',''));if(!pl)return null;const u=await loadUser(pl.id);if(!u||u.status==='suspended')return null;const perms=await effPerms(u);return{u,perms}};
@@ -218,6 +218,7 @@ module.exports=function make(pool,secret){
   ['content.categories','إدارة التصنيفات'],['content.images','إدارة الصور'],['content.business_data','إدارة بيانات الأنشطة'],['content.pages','إدارة الصفحات والمحتوى'],
   ['villages.view','مشاهدة القرى والمناطق'],['villages.create','إضافة قرية أو منطقة'],['villages.edit','تعديل بيانات القرى'],['villages.delete','حذف قرية أو منطقة'],['villages.verify','تغيير حالة التوثيق'],['villages.merge','دمج السجلات المكررة'],['villages.import','استيراد بيانات القرى'],['villages.export','تصدير بيانات القرى'],['geography.manage','الإدارة الكاملة للجغرافيا'],['reports.audit','مشاهدة سجل التدقيق'],['reports.export','تصدير التقارير'],['reports.stats','مشاهدة إحصائيات النظام'],
   ['media.view','مشاهدة صور الأنشطة'],['media.review','اعتماد أو رفض الصور'],['media.edit','ترتيب الصور وتحديد الرئيسية'],['media.delete','حذف الصور'],
+ ['activities.import','استيراد الأنشطة بالجملة'],['activities.import.preview','معاينة ملف الاستيراد'],['activities.import.execute','تنفيذ الاستيراد'],['activities.import.update_existing','تحديث الأنشطة الموجودة أثناء الاستيراد'],['activities.import.rollback','التراجع عن استيراد'],['activities.import.history','سجل عمليات الاستيراد'],['activities.export','تصدير الأنشطة'],
   ['system.settings','إدارة الإعدادات'],['system.backups','إدارة النسخ الاحتياطية'],['system.permissions','إدارة الصلاحيات العامة']];
  app.get('/api/admin/permissions',NEED(null),async(req,res)=>{res.json(CATALOG.map(([key,label_ar])=>({key,label_ar})))});
  // roles CRUD
@@ -344,5 +345,6 @@ module.exports=function make(pool,secret){
    await fetch(`https://api.cloudinary.com/v1_1/${CLD.cloud}/image/destroy`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({public_id:pid,timestamp:ts,api_key:CLD.key,signature:cldSign({public_id:pid,timestamp:ts})})}).catch(()=>{})}
   res.json({ok:true})});
 
+ require('./import')(app,pool,{NEED,logAct,hasP,CLD,cldSign,MAX_IMG_MB});
  return app};
 module.exports.hashPw=hashPw;

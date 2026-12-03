@@ -148,11 +148,11 @@ async function admin(){setSEO('لوحة الإدارة');
  const ex=$('#exp');if(ex)ex.onclick=async ev=>{ev.preventDefault();const r=await fetch('/api/admin/export.csv',{headers:{authorization:'Bearer '+tok()}});const u=URL.createObjectURL(await r.blob());const a=document.createElement('a');a.href=u;a.download='geo.csv';a.click()}}
 async function audit(){const r=await aapi('/admin/audit');app.innerHTML=`<h2>سجل التدقيق</h2><div class="grid">${(r.j||[]).map(x=>`<div class="card">${esc(x.action)} · ${esc(x.table_name)} ${x.row_id?'#'+x.row_id:''}<br><span class="note">${esc(x.user_name||x.user_email||'نظام')} · ${esc(String(x.at).slice(0,19).replace('T',' '))}${x.ip?' · '+esc(x.ip):''}${x.result&&x.result!=='ok'?' · '+esc(x.result):''}</span></div>`).join('')||'<div class="empty">لا يوجد</div>'}</div>`}
 function route(){const h=location.hash.slice(1)||'/';const[p]=h.split('?');const m=p.split('/');
- if(p==='/')home();else if(m[1]==='villages')villages();else if(m[1]==='r')region(+m[2]);else if(m[1]==='search')search(decodeURIComponent(m[2]||''));else if(m[1]==='add')add();else if(m[1]==='about')about();else if(m[1]==='b')bizPage(+m[2]);else if(m[1]==='cat')cat(+m[2]);else if(m[1]==='map')mapPage();else if(m[1]==='admin'&&m[2]==='audit')audit();else if(m[1]==='admin'&&m[2]==='geo')geoPage();else if(m[1]==='admin'&&m[2]==='review')reviewPage();else if(m[1]==='admin'&&m[2]==='media')mediaPage();else if(m[1]==='admin'&&m[2]==='users')usersPage();else if(m[1]==='admin')admin();else home()}
+ if(p==='/')home();else if(m[1]==='villages')villages();else if(m[1]==='r')region(+m[2]);else if(m[1]==='search')search(decodeURIComponent(m[2]||''));else if(m[1]==='add')add();else if(m[1]==='about')about();else if(m[1]==='b')bizPage(+m[2]);else if(m[1]==='cat')cat(+m[2]);else if(m[1]==='map')mapPage();else if(m[1]==='admin'&&m[2]==='audit')audit();else if(m[1]==='admin'&&m[2]==='geo')geoPage();else if(m[1]==='admin'&&m[2]==='review')reviewPage();else if(m[1]==='admin'&&m[2]==='media')mediaPage();else if(m[1]==='admin'&&m[2]==='import')importPage();else if(m[1]==='admin'&&m[2]==='users')usersPage();else if(m[1]==='admin')admin();else home()}
 addEventListener('hashchange',route);route();
 let sgT;document.addEventListener('input',e=>{if(e.target.id!=='q')return;clearTimeout(sgT);const q=e.target.value.trim();if(q.length<2)return;sgT=setTimeout(async()=>{try{const s=await api('/search/suggest?q='+encodeURIComponent(q));$('#sugg').innerHTML=s.map(x=>`<option value="${esc(x.name_ar)}">`).join('')}catch{}},250)});
 
-function adminNav(){const P=window._P||(x=>false);return `<p class="adminnav">${P('geo.view')?'<a class="btn" href="#/admin/geo">المناطق والقرى</a> <a class="btn" href="#/admin/review">مراجعة البيانات الجغرافية</a>':''} ${P('media.view')?'<a class="btn" href="#/admin/media">إدارة الصور</a>':''} ${P('users.view')?'<a class="btn" href="#/admin/users">المشرفون والصلاحيات</a>':''} ${P('reports.audit')?'<a class="btn" href="#/admin/audit">سجل التدقيق</a>':''}</p>`}
+function adminNav(){const P=window._P||(x=>false);return `<p class="adminnav">${P('geo.view')?'<a class="btn" href="#/admin/geo">المناطق والقرى</a> <a class="btn" href="#/admin/review">مراجعة البيانات الجغرافية</a>':''} ${P('media.view')?'<a class="btn" href="#/admin/media">إدارة الصور</a>':''} ${P('activities.import')?'<a class="btn" href="#/admin/import">استيراد الأنشطة</a>':''} ${P('users.view')?'<a class="btn" href="#/admin/users">المشرفون والصلاحيات</a>':''} ${P('reports.audit')?'<a class="btn" href="#/admin/audit">سجل التدقيق</a>':''}</p>`}
 
 function permBoxes(sel,cat,checked){const el=document.querySelector(sel);el.innerHTML=cat.map(c=>`<label style="display:inline-block;min-width:45%;font-size:13px"><input type="checkbox" value="${c.key}" ${checked&&checked.includes(c.key)?'checked':''}> ${esc(c.label_ar)}</label>`).join('');return el}
 const boxVals=el=>[...el.querySelectorAll('input[type=checkbox]:checked')].map(i=>i.value);
@@ -259,3 +259,65 @@ async function mediaPage(){setSEO('إدارة صور الأنشطة');const me=a
  document.querySelectorAll('[data-rj]').forEach(b=>b.onclick=()=>act(b.dataset.rj,id=>aapi('/admin/media/'+id,{method:'PATCH',body:{status:'rejected'}})));
  document.querySelectorAll('[data-mp]').forEach(b=>b.onclick=()=>act(b.dataset.mp,id=>aapi('/admin/media/'+id+'/primary',{method:'POST',body:{}})));
  document.querySelectorAll('[data-md]').forEach(b=>b.onclick=()=>{if(confirm('حذف الصورة نهائيًا من المعرض ومن التخزين؟'))act(b.dataset.md,id=>aapi('/admin/media/'+id,{method:'DELETE'}))})}
+
+async function importPage(){setSEO('استيراد الأنشطة بالجملة');const me=await aapi('/admin/me');if(me.s!==200)return admin();window._P=pp=>me.j.perms.includes('*')||me.j.perms.includes(pp);const P=window._P;
+ if(!P('activities.import')){app.innerHTML='<h2>لا صلاحية</h2>';return}
+ const regs=await api('/regions');const cats=await api('/categories');
+ const regOpts=v=>regs.map(r=>`<option value="${r.id}" ${r.id===v?'selected':''}>${esc(r.name_ar)} (${esc(r.level)})</option>`).join('');
+ const catOpts=v=>cats.map(c=>`<option value="${c.id}" ${c.id===v?'selected':''}>${esc(c.name_ar)}</option>`).join('');
+ const BST={pending:'جاهز',invalid:'خطأ',unknown_geo:'قرية غير معروفة',unknown_cat:'قسم غير معروف',dup_exact:'مكرر مؤكد',dup_possible:'مكرر محتمل',imported:'مستورد',updated:'محدّث',skipped:'متخطى',failed:'فشل',excluded:'مستبعد'};
+ app.innerHTML=`<h2>استيراد الأنشطة بالجملة</h2>${adminNav()}
+ <div class="card"><b>1. الملف</b><br><button class="btn" id="tpl">⬇ تنزيل نموذج Excel</button>
+ <div id="dz" style="border:2px dashed #888;border-radius:8px;padding:22px;text-align:center;margin:8px 0">اسحب ملف XLSX أو CSV هنا أو <input type="file" id="ifile" accept=".xlsx,.csv"></div>
+ <p id="imsg" class="note"></p></div>
+ <div id="iprev"></div><div id="irep"></div>
+ <div class="card"><b>سجل عمليات الاستيراد</b><div id="ihist"></div></div>`;
+ const dl=async(url,name)=>{const r=await fetch(url,{headers:{authorization:'Bearer '+tok()}});if(!r.ok){alert('تعذر التنزيل ('+r.status+')');return}const bb=await r.blob();const a=document.createElement('a');a.href=URL.createObjectURL(bb);a.download=name;a.click()};
+ $('#tpl').onclick=()=>dl('/api/admin/import/template.xlsx','mahalla-import-template.xlsx');
+ const dz=$('#dz');dz.ondragover=e=>{e.preventDefault()};dz.ondrop=e=>{e.preventDefault();if(e.dataTransfer.files[0])readFile(e.dataTransfer.files[0])};
+ $('#ifile').onchange=e=>{if(e.target.files[0])readFile(e.target.files[0])};
+ async function readFile(f){$('#imsg').textContent='جاري رفع الملف ومعاينته… ('+f.name+' · '+Math.round(f.size/1024)+'KB)';
+  const b64=await new Promise(ok=>{const fr=new FileReader();fr.onload=()=>ok(fr.result.split(',')[1]);fr.readAsDataURL(f)});
+  const r=await aapi('/admin/import/preview',{method:'POST',body:{filename:f.name,content_base64:b64}});
+  if(r.s!==200){$('#imsg').textContent='تعذر: '+(r.j&&r.j.error||r.s);return}
+  $('#imsg').textContent='';
+  showPreview(r.j)}
+ async function showPreview(j){const d=await aapi('/admin/import/'+j.batch_id);if(d.s!==200)return;
+  const rows=d.j.rows;
+  $('#iprev').innerHTML=`<div class="card"><b>2. معاينة (${j.total} صف)</b><p class="note">جاهز: ${j.ready} · أخطاء: ${j.invalid} · قرى غير معروفة: ${j.unknown_geo} · أقسام غير معروفة: ${j.unknown_cat} · مكرر مؤكد: ${j.dup_exact} · مكرر محتمل: ${j.dup_possible}</p>
+  <input id="isq" placeholder="بحث في المعاينة"> <label><input type="checkbox" id="iprob"> الصفوف التي تحتاج مراجعة فقط</label>
+  <div style="overflow-x:auto"><table id="itab"><thead><tr><th>#</th><th>النشاط</th><th>القرية</th><th>القسم</th><th>الحالة</th><th>الإجراء</th></tr></thead><tbody></tbody></table></div>
+  <button class="p" id="iexec">3. تنفيذ الاستيراد</button> <span id="iprog" class="note"></span></div>`;
+  const tb=$('#itab tbody');
+  const render=rows2=>{tb.innerHTML=rows2.map(r=>`<tr data-rid="${r.id}">
+   <td>${r.row_num}</td>
+   <td><input value="${esc(r.raw.activity_name||'')}" data-edit="activity_name" style="width:140px"><br><small class="note">${esc(r.raw.phone||'')}</small></td>
+   <td>${r.region_id?esc((regs.find(x=>x.id===r.region_id)||{}).name_ar||''):`<select data-map="region"><option value="">— اختر —</option>${regOpts(0)}</select>`}</td>
+   <td>${r.category_id?esc((cats.find(x=>x.id===r.category_id)||{}).name_ar||''):`<select data-map="category"><option value="">— اختر —</option>${catOpts(0)}</select>`}</td>
+   <td><span class="badge">${BST[r.status]||r.status}</span>${r.error?`<br><small class="note">${esc(r.error)}</small>`:''}</td>
+   <td><select data-dec><option value="new" ${r.decision==='new'?'selected':''}>استيراد جديد</option><option value="skip" ${(!r.decision||r.decision==='skip')?'selected':''}>تخطي</option>${r.match_business_id?`<option value="update" ${r.decision==='update'?'selected':''}>تحديث الموجود #${r.match_business_id}</option>`:''}<option value="exclude">استبعاد</option></select></td></tr>`).join('')};
+  render(rows);
+  const filt=()=>{const q=($('#isq').value||'').trim();const prob=$('#iprob').checked;
+   render(rows.filter(r=>(!q||(r.raw.activity_name||'').includes(q))&&(!prob||!['pending','imported','updated'].includes(r.status))))};
+  $('#isq').oninput=filt;$('#iprob').onchange=filt;
+  $('#iexec').onclick=async()=>{if(!confirm('تنفيذ الاستيراد؟ الأنشطة الجديدة تدخل بانتظار المراجعة.'))return;
+   const dec=[...tb.querySelectorAll('tr')].map(tr=>({row_id:+tr.dataset.rid,
+    decision:tr.querySelector('[data-dec]').value,
+    region_id:tr.querySelector('[data-map=region]')?+tr.querySelector('[data-map=region]').value||undefined:undefined,
+    category_id:tr.querySelector('[data-map=category]')?+tr.querySelector('[data-map=category]').value||undefined:undefined,
+    edits:{activity_name:tr.querySelector('[data-edit]').value}}));
+   $('#iprog').textContent='جاري التنفيذ…';
+   const r=await aapi('/admin/import/'+j.batch_id+'/execute',{method:'POST',body:{rows:dec}});
+   if(r.s!==200){$('#iprog').textContent='تعذر ('+r.s+')';return}
+   $('#iprog').textContent='';
+   $('#irep').innerHTML=`<div class="card"><b>تقرير الاستيراد</b><p>✅ مستورد: ${r.j.imported} · 🔄 محدّث: ${r.j.updated} · ⏭ متخطى: ${r.j.skipped} · ❌ مرفوض/فاشل: ${r.j.rejected}</p><p class="note">كل الأنشطة المستوردة بانتظار المراجعة والاعتماد من لوحة المراجعة.</p><button class="btn" id="ierr">⬇ تنزيل تقرير الأخطاء CSV</button></div>`;
+   $('#ierr').onclick=()=>dl('/api/admin/import/'+j.batch_id+'/errors.csv','import-errors.csv');
+   loadHist()}}
+ async function loadHist(){const h=await aapi('/admin/import');if(h.s!==200)return;
+  $('#ihist').innerHTML=h.j.map(b=>`<div class="mitem"><b>#${b.id} ${esc(b.filename||'')}</b> <span class="badge">${b.status}</span><br><span class="note">${esc(String(b.created_at).slice(0,16).replace('T',' '))} · ${esc(b.user_email||'')} · إجمالي ${b.total} · مستورد ${b.imported} · محدّث ${b.updated} · متخطى ${b.skipped} · مرفوض ${b.rejected}</span><br>
+   <button class="btn" data-herr="${b.id}">تقرير الأخطاء</button> ${P('activities.import.rollback')&&b.status==='done'?`<button data-hrb="${b.id}">↩ التراجع</button>`:''}</div>`).join('')||'<p class="note">لا عمليات سابقة</p>';
+  document.querySelectorAll('[data-herr]').forEach(x=>x.onclick=()=>dl('/api/admin/import/'+x.dataset.herr+'/errors.csv','import-errors.csv'));
+  document.querySelectorAll('[data-hrb]').forEach(x=>x.onclick=async()=>{if(!confirm('التراجع عن عملية الاستيراد #'+x.dataset.hrb+'؟ تُحذف الأنشطة التي أنشأتها وما زالت بانتظار المراجعة، وتُستعاد نسخ الأنشطة المحدّثة.'))return;
+   const r=await aapi('/admin/import/'+x.dataset.hrb+'/rollback',{method:'POST',body:{}});
+   alert(r.s===200?`تم التراجع: حُذف ${r.j.deleted}، استُعيد ${r.j.restored}، بقي ${r.j.kept} (معتمد أو مرتبط ببيانات)`:'تعذر ('+r.s+')');loadHist()})}
+ loadHist()}

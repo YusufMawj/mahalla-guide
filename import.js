@@ -1,0 +1,192 @@
+// Phase D: bulk activities import (Excel/CSV) - routes mounted inside make()
+const XLSX=require('xlsx'),crypto=require('crypto');
+module.exports=function(app,pool,H){
+ const{NEED,logAct,hasP,CLD,cldSign,MAX_IMG_MB}=H;
+ const HEADERS=['activity_name','village_name','category','address','description','phone','latitude','longitude','whatsapp','website','facebook','instagram','image_url','source','verification_status'];
+ const TEMPLATE_ROWS=[['نشاط تجريبي للحلويات','المحلة الكبرى','حلويات','شارع الجمهورية','وصف مختصر للنشاط','0402222333','30.969','31.167','01000000000','https://example.com','https://facebook.com/page','https://instagram.com/acct','https://example.com/image.jpg','مصدر البيانات','unverified']];
+ const digits=s=>String(s||'').replace(/\D/g,'');
+ const okPhone=s=>{const d=digits(s);return !s||d.length===0||(d.length>=7&&d.length<=15)};
+ const okCoord=(v,lo,hi)=>v==null||v===''||(!isNaN(+v)&&+v>=lo&&+v<=hi);
+ const okUrl=s=>!s||/^https?:\/\/\S+\.\S+/i.test(String(s));
+ const normKey=async(vals,sql)=>{const out={};if(!vals.length)return out;
+  const r=await pool.query(sql,[vals]);for(const row of r.rows)(out[row.k]=out[row.k]||[]).push(row);return out};
+ async function matchRows(rows){
+  const vnames=[...new Set(rows.map(r=>r.village_name).filter(v=>v&&String(v).trim()))].map(String);
+  const cnames=[...new Set(rows.map(r=>r.category).filter(v=>v&&String(v).trim()))].map(String);
+  const regs=await normKey(vnames,`select id,name_ar k,level,parent_id from regions where level in('city','district','shiyakha','local_unit','village','izba') and ar_norm(name_ar)=ar_norm(any($1::text[]))`);
+  const cats=await normKey(cnames,`select id,name_ar k,slug from categories where ar_norm(name_ar)=ar_norm(any($1::text[])) or slug=any($1)`);
+  // duplicates: phone or normalized name+region
+  const phones=[...new Set(rows.map(r=>digits(r.phone)).filter(d=>d.length>=7))];
+  const dupPhone=phones.length?await pool.query(`select id,name_ar,region_id,phone from businesses where state<>'rejected' and regexp_replace(coalesce(phone,''),'\\D','','g')=any($1::text[])`,[phones]):{rows:[]};
+  return{regs,cats,dupPhone:dupPhone.rows}}
+ function classify(r,ctx){
+  if(!r.activity_name||!String(r.activity_name).trim())return['invalid','اسم النشاط مطلوب (activity_name)'];
+  if(String(r.activity_name).length>120)return['invalid','اسم النشاط أطول من 120 حرفًا'];
+  if(!r.village_name||!String(r.village_name).trim())return['invalid','اسم القرية/المدينة مطلوب (village_name)'];
+  if(!r.category||!String(r.category).trim())return['invalid','القسم مطلوب (category)'];
+  if(!okPhone(r.phone))return['invalid','رقم الهاتف غير صحيح - استخدم أرقامًا فقط (7-15 رقمًا)'];
+  if(!okPhone(r.whatsapp))return['invalid','رقم الواتساب غير صحيح'];
+  if(!okCoord(r.latitude,-90,90)||!okCoord(r.longitude,-180,180))return['invalid','إحداثيات غير صحيحة (latitude: -90..90, longitude: -180..180)'];
+  if(!okUrl(r.website))return['invalid','رابط الموقع الإلكتروني غير صحيح - يجب أن يبدأ بـ http:// أو https://'];
+  if(!okUrl(r.image_url))return['invalid','رابط الصورة غير صحيح'];
+  if(!okUrl(r.facebook)||!okUrl(r.instagram))return['invalid','رابط فيسبوك/إنستجرام غير صحيح'];
+  const regs=ctx.regs[String(r.village_name)]||[];
+  if(!regs.length)return['unknown_geo',null];
+  const reg=regs.find(x=>x.level==='village')||regs.find(x=>x.level==='local_unit')||regs[0];
+  const cats=ctx.cats[String(r.category)]||[];
+  if(!cats.length)return['unknown_cat',null,reg];
+  return[null,null,reg,cats[0]]}
+ async function findDup(reg_id,name,phone,pool){
+  const d=digits(phone);
+  if(d.length>=7){const p=await pool.query(`select id,name_ar from businesses where region_id=$1 and state<>'rejected' and regexp_replace(coalesce(phone,''),'\\D','','g')=$2 limit 1`,[reg_id,d]);if(p.rows[0])return{kind:'dup_exact',biz:p.rows[0],why:'نفس رقم الهاتف في نفس القرية'}}
+  const n=await pool.query(`select id,name_ar,similarity(ar_norm(name_ar),ar_norm($2)) sim from businesses where region_id=$1 and state<>'rejected' and (ar_norm(name_ar)=ar_norm($2) or similarity(ar_norm(name_ar),ar_norm($2))>0.55) order by ar_norm(name_ar)=ar_norm($2) desc, sim desc limit 1`,[reg_id,name]);
+  if(n.rows[0])return n.rows[0].sim>=0.99||n.rows[0].name_ar?{kind:+n.rows[0].sim>=0.99?'dup_exact':'dup_possible',biz:n.rows[0],why:'تشابه الاسم ('+Math.round(+n.rows[0].sim*100)+'%) مع "'+n.rows[0].name_ar+'"'}:null;
+  return null}
+ // --- template download
+ app.get('/api/admin/import/template.xlsx',NEED('activities.import'),async(req,res)=>{
+  const instr=[['دليل المحلة الكبرى - نموذج استيراد الأنشطة بالجملة'],[''],['التعليمات:'],['1. املأ ورقة "البيانات" بصف لكل نشاط. الأعمدة الإلزامية: activity_name, village_name, category.'],['2. village_name يجب أن يطابق اسم قرية أو مدينة أو حي موجود في الدليل (بالعربية كما هو مسجل).'],['3. category يجب أن يطابق اسم قسم موجود في الدليل.'],['4. كل الأنشطة المستوردة تدخل "بانتظار المراجعة" ولا تُنشر إلا باعتماد إداري.'],['5. الأعمدة الاختيارية اتركها فارغة إن لم تتوفر. لا تغيّر أسماء الأعمدة في الصف الأول.'],['6. verification_status: اتركه فارغًا أو unverified ما لم يكن لديك مصدر رسمي؛ القيم المسموحة: confirmed_official, reported_secondary, unverified.'],['7. image_url: رابط صورة مباشر (اختياري)؛ تُخزَّن الصورة في التخزين الدائم للدليل.']];
+  const wb=XLSX.utils.book_new();
+  const ws1=XLSX.utils.aoa_to_sheet(instr);ws1['!cols']=[{wch:110}];
+  const ws2=XLSX.utils.aoa_to_sheet([HEADERS,...TEMPLATE_ROWS]);ws2['!cols']=HEADERS.map(()=>({wch:22}));
+  XLSX.utils.book_append_sheet(wb,ws2,'البيانات');XLSX.utils.book_append_sheet(wb,ws1,'تعليمات');
+  const buf=XLSX.write(wb,{type:'buffer',bookType:'xlsx'});
+  await logAct(req,'import',null,'template',null);
+  res.set({'content-type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','content-disposition':'attachment; filename="mahalla-import-template.xlsx"'}).send(buf)});
+ // --- preview
+ app.post('/api/admin/import/preview',NEED('activities.import.preview'),async(req,res)=>{
+  const{filename,content_base64}=req.body||{};
+  if(!content_base64)return res.status(400).json({error:'empty'});
+  const rawBuf=Buffer.from(String(content_base64),'base64');
+  const isCsv=/\.csv$/i.test(String(filename||''))||!(rawBuf[0]===0x50&&rawBuf[1]===0x4B);
+  let wb;try{wb=isCsv?XLSX.read(rawBuf.toString('utf8').replace(/^\uFEFF/,''),{type:'string'}):XLSX.read(rawBuf,{type:'buffer'})}catch(e){return res.status(400).json({error:'تعذر قراءة الملف - تأكد أنه XLSX أو CSV سليم'})}
+  const ws=wb.Sheets[wb.SheetNames[0]];if(!ws)return res.status(400).json({error:'الملف لا يحتوي أوراقًا'});
+  const aoa=XLSX.utils.sheet_to_json(ws,{header:1,defval:''});
+  const hdr=(aoa[0]||[]).map(h=>String(h).trim());
+  const col=k=>hdr.indexOf(k);
+  if(col('activity_name')<0||col('village_name')<0||col('category')<0)return res.status(400).json({error:'أعمدة إلزامية مفقودة: activity_name, village_name, category'});
+  const rows=[];
+  for(let i=1;i<aoa.length;i++){const a=aoa[i];const r={};for(const k of HEADERS){const c=col(k);r[k]=c<0?'':String(a[c]==null?'':a[c]).trim()}
+   if(!HEADERS.some(k=>r[k]))continue;rows.push({row_num:i+1,...r})}
+  if(!rows.length)return res.status(400).json({error:'لا توجد صفوف بيانات'});
+  if(rows.length>5000)return res.status(400).json({error:'الحد الأقصى 5000 صف في الملف الواحد'});
+  const ctx=await matchRows(rows);
+  const b=await pool.query(`insert into import_batches(user_id,filename,status,total) values($1,$2,'preview',$3) returning id`,[req.user.id,String(filename||'ملف').slice(0,200),rows.length]);
+  const bid=b.rows[0].id;let nInv=0,nGeo=0,nCat=0,nDup=0,nPos=0;
+  for(const r of rows){
+   const[st,err,reg,cat]=classify(r,ctx);let status=st||'pending',error=err,mBiz=null;
+   if(status==='unknown_geo')nGeo++;else if(status==='unknown_cat')nCat++;else if(status==='invalid')nInv++;
+   if(!status&&reg){
+    const dup=await findDup(reg.id,r.activity_name,r.phone,pool);
+    if(dup){status=dup.kind;mBiz=dup.biz.id;error=dup.why;if(dup.kind==='dup_exact')nDup++;else nPos++}}
+   await pool.query(`insert into import_rows(batch_id,row_num,raw,status,error,region_id,category_id,match_business_id,decision) values($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+    [bid,r.row_num,JSON.stringify(r),status,error,reg?reg.id:null,cat?cat.id:null,mBiz,status==='pending'?'new':status.startsWith('dup')?'skip':null])}
+  await pool.query('update import_batches set rejected=$2 where id=$1',[bid,nInv]);
+  await logAct(req,'import',bid,'preview',{filename,rows:rows.length});
+  res.json({batch_id:bid,total:rows.length,invalid:nInv,unknown_geo:nGeo,unknown_cat:nCat,dup_exact:nDup,dup_possible:nPos,ready:rows.length-nInv-nGeo-nCat-nDup-nPos})});
+ // --- history list
+ app.get('/api/admin/import',NEED('activities.import.history'),async(req,res)=>{
+  const r=await pool.query(`select b.id,b.filename,b.status,b.total,b.imported,b.updated,b.skipped,b.rejected,b.created_at,b.finished_at,u.email user_email from import_batches b left join users u on u.id=b.user_id order by b.id desc limit 100`);res.json(r.rows)});
+ // --- batch details
+ app.get('/api/admin/import/:id',NEED(null),async(req,res)=>{
+  if(!hasAny(req,'activities.import','activities.import.history','activities.import.preview'))return res.status(403).json({error:'forbidden'});
+  const id=parseInt(req.params.id)||0;
+  const b=await pool.query('select * from import_batches where id=$1',[id]);if(!b.rows[0])return res.status(404).json({error:'not found'});
+  const rows=await pool.query('select id,row_num,raw,status,error,region_id,category_id,match_business_id,business_id,decision,image_note from import_rows where batch_id=$1 order by row_num limit 5000',[id]);
+  res.json({batch:b.rows[0],rows:rows.rows})});
+ // --- errors csv
+ app.get('/api/admin/import/:id/errors.csv',NEED('activities.import.history'),async(req,res)=>{
+  const id=parseInt(req.params.id)||0;
+  const rows=await pool.query(`select row_num,raw,status,error from import_rows where batch_id=$1 and status in('invalid','unknown_geo','unknown_cat','failed') order by row_num`,[id]);
+  const esc=v=>'"'+String(v==null?'':v).replace(/"/g,'""')+'"';
+  const csv=['row,activity_name,village_name,category,status,error',...rows.rows.map(r=>[r.row_num,r.raw.activity_name,r.raw.village_name,r.raw.category,r.status,r.error].map(esc).join(','))].join('\n');
+  res.set({'content-type':'text/csv; charset=utf-8','content-disposition':'attachment; filename="import-'+id+'-errors.csv"'}).send('﻿'+csv)});
+ // --- execute
+ app.post('/api/admin/import/:id/execute',NEED('activities.import.execute'),async(req,res)=>{
+  const id=parseInt(req.params.id)||0;
+  const b=await pool.query('select * from import_batches where id=$1',[id]);
+  if(!b.rows[0])return res.status(404).json({error:'not found'});
+  if(['running','done','rolled_back'].includes(b.rows[0].status))return res.status(409).json({error:'batch already '+b.rows[0].status});
+  const decisions=Array.isArray((req.body||{}).rows)?req.body.rows:[];
+  for(const d of decisions){const rid=+d.row_id;if(!rid)continue;
+   if(d.decision==='exclude')await pool.query("update import_rows set status='excluded' where batch_id=$1 and id=$2 and status<>'imported' and status<>'updated'",[id,rid]);
+   else await pool.query(`update import_rows set decision=$3, region_id=coalesce($4,region_id), category_id=coalesce($5,category_id),
+     status=case when status in('unknown_geo','unknown_cat') and coalesce($4,region_id) is not null and coalesce($5,category_id) is not null then 'pending' else status end
+     where batch_id=$1 and id=$2 and status<>'imported' and status<>'updated' and status<>'excluded'`,[id,rid,['new','skip','update'].includes(d.decision)?d.decision:null,Number.isInteger(d.region_id)?d.region_id:null,Number.isInteger(d.category_id)?d.category_id:null]);
+   if(d.edits&&typeof d.edits==='object'){const cur=await pool.query('select raw from import_rows where batch_id=$1 and id=$2',[id,rid]);
+    if(cur.rows[0]){const raw={...cur.rows[0].raw};for(const k of HEADERS)if(d.edits[k]!=null)raw[k]=String(d.edits[k]).slice(0,1000);
+     await pool.query('update import_rows set raw=$3 where batch_id=$1 and id=$2',[id,rid,JSON.stringify(raw)])}}}
+  await pool.query("update import_batches set status='running' where id=$1",[id]);
+  const canUpdate=hasP(req,'activities.import.update_existing');
+  let imported=0,updated=0,skipped=0,rejected=0;
+  const rows=(await pool.query(`select * from import_rows where batch_id=$1 and status in('pending','dup_exact','dup_possible','failed') order by row_num`,[id])).rows;
+  for(let i=0;i<rows.length;i+=50){
+   const chunk=rows.slice(i,i+50);const client=await pool.connect();
+   try{await client.query('begin');
+    for(const r of chunk){
+     try{
+      const raw=r.raw;const dec=r.decision||(r.status==='pending'?'new':'skip');
+      if(dec==='skip'||!r.region_id||!r.category_id){await client.query("update import_rows set status='skipped' where id=$1",[r.id]);skipped++;continue}
+      if(dec==='update'&&r.match_business_id&&canUpdate){
+       const prev=await client.query('select * from businesses where id=$1',[r.match_business_id]);
+       if(!prev.rows[0]){await client.query("update import_rows set status='failed',error='النشاط المطابق لم يعد موجودًا' where id=$1",[r.id]);rejected++;continue}
+       await client.query(`update businesses set address=coalesce($2,address),phone=coalesce($3,phone),whatsapp=coalesce($4,whatsapp),website=coalesce($5,website),facebook=coalesce($6,facebook),instagram=coalesce($7,instagram),description=coalesce($8,description),lat=coalesce($9,lat),lon=coalesce($10,lon),updated_at=now() where id=$1`,
+        [r.match_business_id,raw.address||null,raw.phone||null,raw.whatsapp||null,raw.website||null,raw.facebook||null,raw.instagram||null,raw.description||null,raw.latitude?+raw.latitude:null,raw.longitude?+raw.longitude:null]);
+       await client.query("update import_rows set status='updated',business_id=$2,prev=$3 where id=$1",[r.id,r.match_business_id,JSON.stringify(prev.rows[0])]);updated++;continue}
+      if(dec==='update'&&!canUpdate){await client.query("update import_rows set status='failed',error='لا صلاحية تحديث الأنشطة الموجودة (activities.import.update_existing)' where id=$1",[r.id]);rejected++;continue}
+      const ins=await client.query(`insert into businesses(region_id,category_id,name_ar,description,address,phone,whatsapp,website,facebook,instagram,lat,lon,state,data_origin,source_note,verified)
+        values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'pending','import',$13,$14) returning id`,
+        [r.region_id,r.category_id,String(raw.activity_name).slice(0,120),String(raw.description||'').slice(0,1000)||null,String(raw.address||'').slice(0,300)||null,String(raw.phone||'').slice(0,30)||null,String(raw.whatsapp||'').slice(0,30)||null,String(raw.website||'').slice(0,200)||null,String(raw.facebook||'').slice(0,200)||null,String(raw.instagram||'').slice(0,200)||null,raw.latitude?+raw.latitude:null,raw.longitude?+raw.longitude:null,
+         ('استيراد جماعي: '+String(b.rows[0].filename||'')+' (دفعة #'+id+')'+(raw.source?' | المصدر: '+String(raw.source).slice(0,120):'')).slice(0,300),
+         req.user.role==='super_admin'&&['confirmed_official','موثق'].includes(String(raw.verification_status||''))]);
+      await client.query("update import_rows set status='imported',business_id=$2 where id=$1",[r.id,ins.rows[0].id]);imported++;
+      if(raw.image_url&&CLD.cloud){
+       try{const img=await fetch(raw.image_url,{signal:AbortSignal.timeout(12000)});
+        if(img.ok){const ct=img.headers.get('content-type')||'';const buf=Buffer.from(await img.arrayBuffer());
+         if(ct.startsWith('image/')&&buf.length>0&&buf.length<=MAX_IMG_MB*1048576){
+          const ts=Math.floor(Date.now()/1000),folder='mahalla/biz_'+ins.rows[0].id;
+          const sig=cldSign({folder,timestamp:ts});
+          const fd=new FormData();fd.append('file',new Blob([buf],{type:ct}));fd.append('api_key',CLD.key);fd.append('timestamp',ts);fd.append('folder',folder);fd.append('signature',sig);
+          const up=await fetch('https://api.cloudinary.com/v1_1/'+CLD.cloud+'/image/upload',{method:'POST',body:fd,signal:AbortSignal.timeout(30000)});
+          const uj=await up.json();
+          if(up.ok&&uj.public_id){const fmt=String(uj.format||'').toLowerCase();
+           if(['jpg','jpeg','png','webp','heic','heif'].includes(fmt)){
+            await client.query(`insert into activity_images(business_id,public_id,url,format,bytes,width,height,alt_text,is_primary,display_order,uploaded_by,uploader_label,status) values($1,$2,$3,$4,$5,$6,$7,$8,true,0,$9,'import','pending')`,
+             [ins.rows[0].id,uj.public_id,uj.secure_url,fmt,uj.bytes||null,uj.width||null,uj.height||null,String(raw.activity_name).slice(0,200),req.user.id]);
+            await client.query("update import_rows set image_note='image imported' where id=$1",[r.id])}
+           else await client.query("update import_rows set image_note='unsupported image format' where id=$1",[r.id])}
+          else await client.query("update import_rows set image_note='cloudinary upload failed' where id=$1",[r.id])}
+         else await client.query("update import_rows set image_note='image url not an image or too large' where id=$1",[r.id])}
+        else await client.query("update import_rows set image_note='image url fetch failed' where id=$1",[r.id])}
+       catch(ie){await client.query("update import_rows set image_note='image fetch error' where id=$1",[r.id]).catch(()=>{})}}}
+     catch(re){await client.query("update import_rows set status='failed',error=$2 where id=$1",[r.id,String(re.message||re).slice(0,300)]);rejected++}}
+    await client.query('commit');
+    await pool.query('update import_batches set imported=$2,updated=$3,skipped=$4,rejected=$5 where id=$1',[id,imported,updated,skipped,rejected])}
+   catch(ce){await client.query('rollback');await pool.query("update import_batches set status='failed',error=$2 where id=$1",[id,String(ce.message||ce).slice(0,300)]);client.release();return res.status(500).json({error:'chunk failed',imported,updated,skipped,rejected})}
+   client.release()}
+  await pool.query("update import_batches set status='done',finished_at=now(),imported=$2,updated=$3,skipped=$4,rejected=$5 where id=$1",[id,imported,updated,skipped,rejected]);
+  await logAct(req,'import',id,'execute',{imported,updated,skipped,rejected});
+  res.json({ok:true,imported,updated,skipped,rejected})});
+ // --- rollback
+ app.post('/api/admin/import/:id/rollback',NEED('activities.import.rollback'),async(req,res)=>{
+  const id=parseInt(req.params.id)||0;
+  const b=await pool.query('select * from import_batches where id=$1',[id]);
+  if(!b.rows[0])return res.status(404).json({error:'not found'});
+  if(b.rows[0].status!=='done')return res.status(409).json({error:'only a finished batch can be rolled back'});
+  const rows=(await pool.query("select * from import_rows where batch_id=$1 and status in('imported','updated')",[id])).rows;
+  let del=0,rest=0,keep=0;
+  for(const r of rows){
+   if(r.status==='imported'&&r.business_id){
+    const imgs=await pool.query('select count(*) c from activity_images where business_id=$1',[r.business_id]);
+    const biz=await pool.query('select state from businesses where id=$1',[r.business_id]);
+    if(biz.rows[0]&&biz.rows[0].state==='pending'&&+imgs.rows[0].c===0){await pool.query('delete from businesses where id=$1',[r.business_id]);await pool.query("update import_rows set status='skipped',business_id=null where id=$1",[r.id]);del++}
+    else keep++;continue}
+   if(r.status==='updated'&&r.prev&&r.business_id){
+    const p=r.prev;
+    await pool.query(`update businesses set region_id=$2,category_id=$3,name_ar=$4,address=$5,phone=$6,whatsapp=$7,website=$8,facebook=$9,instagram=$10,description=$11,lat=$12,lon=$13,updated_at=now() where id=$1`,
+     [r.business_id,p.region_id,p.category_id,p.name_ar,p.address,p.phone,p.whatsapp,p.website,p.facebook,p.instagram,p.description,p.lat,p.lon]);
+    await pool.query("update import_rows set status='dup_possible' where id=$1",[r.id]);rest++}}
+  await pool.query("update import_batches set status='rolled_back' where id=$1",[id]);
+  await logAct(req,'import',id,'rollback',{deleted:del,restored:rest,kept:keep});
+  res.json({ok:true,deleted:del,restored:rest,kept})});
+};
+function hasAny(req,...ks){return req.perms.has('*')||ks.some(k=>req.perms.has(k))}
