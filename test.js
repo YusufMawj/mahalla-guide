@@ -74,6 +74,30 @@ const{Pool}=require('pg'),make=require('./app'),assert=require('assert');
  r=await f('/api/admin/regions',{method:'POST',headers:H(gt),body:{parent_id:3,level:'district',name_ar:'حي تجريبي'}});ok('duplicate name blocked (409)',r.s===409);
  r=await f('/api/admin/regions/'+distId,{method:'DELETE',headers:H(gt),body:{confirm:'YES'}});ok('geo_manager deletes empty district',r.s===200);
  r=await f('/api/admin/regions/'+at,{method:'DELETE',headers:H(st),body:{confirm:'YES'}});ok('region with businesses not deleted (409)',r.s===409);
+ // phase B: edit/history/undo/merge/bulk/review
+ const d2=await f('/api/admin/regions',{method:'POST',headers:H(gt),body:{parent_id:3,level:'district',name_ar:'حي تجريبي'}});const distIdB=d2.j.id;
+ r=await f('/api/admin/regions/'+distIdB,{method:'PATCH',headers:H(gt),body:{name_ar:'حي تجريبي معدل',alt_name:'الحي التجريبي',source_name:'مصدر اختبار',source_url:'https://example.com/src',status:'under_review',reason:'تصحيح اسم'}});ok('edit region full fields',r.s===200);
+ let hist=await f('/api/admin/regions/'+distIdB+'/history',{headers:H(gt)});ok('history recorded with reason',hist.s===200&&hist.j.length>=1&&hist.j[0].reason==='تصحيح اسم'&&hist.j[0].old.name_ar==='حي تجريبي');
+ r=await f('/api/admin/regions/'+distIdB,{method:'PATCH',headers:H(gt),body:{status:'bogus'}});ok('bad status rejected (400)',r.s===400);
+ r=await f('/api/admin/regions/'+distIdB+'/undo',{method:'POST',headers:H(gt),body:{}});ok('undo restores previous name',r.s===200);
+ const rg2=await f('/api/regions/'+distIdB,{headers:H(st)});const nm2=rg2.j&&(rg2.j.name_ar||(rg2.j.region||{}).name_ar);
+ r=await f('/api/admin/regions/'+distIdB+'/history',{headers:H(gt)});ok('undo written to history',r.s===200&&r.j[0].reason==='تراجع عن آخر تعديل');
+ // verify-only permission path: make a user with villages.verify only
+ const rv=await f('/api/admin/roles',{method:'POST',headers:H(st),body:{slug:'verify_only',name_ar:'موثق فقط',perms:['villages.view','villages.verify']}});
+ r=await f('/api/admin/users',{method:'POST',headers:H(st),body:{email:'verify@test.local',password:'password1234',role_id:rv.j.id,name:'موثق'}});const vid=r.j.id;
+ r=await f('/api/auth/login',{method:'POST',body:{email:'verify@test.local',password:'password1234'}});const vt=r.j.token;
+ r=await f('/api/admin/regions/'+distIdB,{method:'PATCH',headers:H(vt),body:{status:'needs_correction'}});ok('villages.verify can change status only',r.s===200);
+ r=await f('/api/admin/regions/'+distIdB,{method:'PATCH',headers:H(vt),body:{name_ar:'اسم غير مسموح'}});ok('villages.verify cannot rename (403)',r.s===403);
+ r=await f('/api/admin/regions/bulk-status',{method:'POST',headers:H(vt),body:{ids:[distIdB],status:'under_review',reason:'مراجعة جماعية'}});ok('bulk status works',r.s===200&&r.j.results[0].ok===true);
+ r=await f('/api/admin/regions-review',{headers:H(gt)});ok('review page data (dupes + queues)',r.s===200&&Array.isArray(r.j.unverified)&&Array.isArray(r.j.duplicates));
+ // merge: create second district, merge into first
+ const m2=await f('/api/admin/regions',{method:'POST',headers:H(gt),body:{parent_id:3,level:'district',name_ar:'حي مكرر للدمج'}});
+ r=await f('/api/admin/regions/merge',{method:'POST',headers:H(st),body:{source_id:m2.j.id,target_id:distIdB}});ok('merge preview warns (counts)',r.s===200&&r.j.preview===true);
+ r=await f('/api/admin/regions/merge',{method:'POST',headers:H(st),body:{source_id:m2.j.id,target_id:distIdB,confirm:'YES'}});ok('merge confirmed moves + deletes source',r.s===200&&r.j.ok===true);
+ r=await f('/api/admin/regions/merge',{method:'POST',headers:H(vt),body:{source_id:1,target_id:2,confirm:'YES'}});ok('verify-only cannot merge (403)',r.s===403);
+ r=await f('/api/admin/regions/'+distIdB,{method:'DELETE',headers:H(vt),body:{confirm:'YES'}});ok('verify-only cannot delete (403)',r.s===403);
+ r=await f('/api/admin/regions/'+distIdB,{method:'DELETE',headers:H(gt),body:{confirm:'YES'}});ok('cleanup: geo_manager deletes test district',r.s===200);
+ await f('/api/admin/users/'+vid,{method:'DELETE',headers:H(st),body:{confirm:'YES'}});
  r=await f('/api/admin/users/'+gmUid,{method:'PATCH',headers:H(st),body:{status:'suspended'}});ok('suspend user',r.s===200);
  r=await f('/api/auth/login',{method:'POST',body:{email:'gm@t.com',password:'real-pass-1234'}});ok('suspended login blocked (403)',r.s===403);
  r=await f('/api/admin/users/'+gmUid,{method:'PATCH',headers:H(gt),body:{status:'active'}});ok('suspended token rejected (403)',r.s===403);

@@ -3,7 +3,7 @@ function hashPw(pw){const s=crypto.randomBytes(16).toString('hex');return s+':'+
 function checkPw(pw,h){const[s,x]=h.split(':');const y=crypto.scryptSync(pw,s,64).toString('hex');return crypto.timingSafeEqual(Buffer.from(x),Buffer.from(y))}
 module.exports=function make(pool,secret){
  if(!secret)throw new Error('SESSION_SECRET required');
- const app=express();app.set('trust proxy',true);app.disable('x-powered-by');app.use(express.json({limit:'50kb'}));
+ const app=express();app.set('trust proxy',1);app.disable('x-powered-by');app.use(express.json({limit:'50kb'}));
  const sign=p=>{const b=Buffer.from(JSON.stringify({...p,exp:Date.now()+8*3600e3})).toString('base64url');return b+'.'+crypto.createHmac('sha256',secret).update(b).digest('base64url')};
  const verify=t=>{try{const[b,m]=t.split('.');const e=crypto.createHmac('sha256',secret).update(b).digest('base64url');if(m.length!==e.length||!crypto.timingSafeEqual(Buffer.from(m),Buffer.from(e)))return null;const p=JSON.parse(Buffer.from(b,'base64url'));return p.exp>Date.now()?p:null}catch{return null}};
  const auth=(...roles)=>(req,res,next)=>{const p=verify((req.headers.authorization||'').replace('Bearer ',''));if(!p)return res.status(401).json({error:'unauthorized'});if(roles.length&&!roles.includes(p.role))return res.status(403).json({error:'forbidden'});req.user=p;next()};
@@ -57,6 +57,8 @@ module.exports=function make(pool,secret){
   req.user={id:u.id,email:u.email,role:u.role};req.u=u;req.perms=await effPerms(u);
   if(p&&!req.perms.has(p)&&!req.perms.has('*'))return res.status(403).json({error:'forbidden'});next()};
  const hasP=(req,p)=>req.perms.has('*')||req.perms.has(p);
+ const hasAny=(req,...ks)=>req.perms.has('*')||ks.some(k=>req.perms.has(k));
+ const STATUSES=['confirmed_official','reported_secondary','unverified','under_review','rejected','needs_correction'];
  const logAct=async(req,table,rowId,action,details,result)=>{await pool.query('insert into audit_log(user_id,table_name,row_id,action,new,ip,result) values($1,$2,$3,$4,$5,$6,$7)',[req.user?req.user.id:null,table,rowId||null,action,details?JSON.stringify(details):null,req.ip||null,result||'ok']).catch(()=>{})};
  // moderation: scoped by region for non-staff roles
  app.get('/api/admin/pending',NEED('biz.review'),async(req,res)=>{
@@ -99,33 +101,95 @@ module.exports=function make(pool,secret){
  const LEVELS=['city','district','shiyakha','local_unit','village','izba'];
  app.post('/api/admin/regions',NEED(null),async(req,res)=>{const{parent_id,level,name_ar,status,lat,lon,notes}=req.body||{};
   if(!LEVELS.includes(level)||typeof name_ar!=='string'||!name_ar.trim()||name_ar.length>120||!Number.isInteger(parent_id))return res.status(400).json({error:'invalid'});
-  if(!hasP(req,geoPerm(level,'add')))return res.status(403).json({error:'forbidden'});
+  if(!hasAny(req,geoPerm(level,'add'),'villages.create','geography.manage'))return res.status(403).json({error:'forbidden'});
   const p=await pool.query('select id,level from regions where id=$1',[parent_id]);if(!p.rows[0])return res.status(400).json({error:'unknown parent'});
-  const st=['confirmed_official','reported_secondary','unverified'].includes(status)?status:'unverified';
+  const st=STATUSES.includes(status)?status:'unverified';
   try{const r=await pool.query('insert into regions(parent_id,level,name_ar,name_norm,status,lat,lon,notes) values($1,$2,$3,ar_norm($3),$4,$5,$6,$7) returning id,level,name_ar,status',
    [parent_id,level,name_ar.trim(),st,lat==null||isNaN(+lat)?null:+lat,lon==null||isNaN(+lon)?null:+lon,notes?String(notes).slice(0,300):null]);
    await logAct(req,'regions',r.rows[0].id,'create',{name_ar,level});res.status(201).json(r.rows[0])}catch(e){if(e.code==='23505')return res.status(409).json({error:'duplicate name in this area'});throw e}});
  app.patch('/api/admin/regions/:id',NEED(null),async(req,res)=>{const id=parseInt(req.params.id)||0;
-  const cur=await pool.query('select id,level from regions where id=$1',[id]);if(!cur.rows[0])return res.status(404).json({error:'not found'});
-  if(!hasP(req,geoPerm(cur.rows[0].level,'edit')))return res.status(403).json({error:'forbidden'});
-  const st=req.body&&req.body.status;if(st&&!['confirmed_official','reported_secondary','unverified'].includes(st))return res.status(400).json({error:'bad status'});
-  const nm=req.body&&req.body.name_ar;if(nm!=null&&(typeof nm!=='string'||!nm.trim()||nm.length>120))return res.status(400).json({error:'bad name'});
-  try{await pool.query('update regions set status=coalesce($2,status),notes=coalesce($3,notes),name_ar=coalesce($4,name_ar),name_norm=coalesce(ar_norm($4),name_norm),lat=coalesce($5,lat),lon=coalesce($6,lon) where id=$1',
-   [id,st||null,req.body.notes?String(req.body.notes).slice(0,300):null,nm?nm.trim():null,req.body.lat==null||isNaN(+req.body.lat)?null:+req.body.lat,req.body.lon==null||isNaN(+req.body.lon)?null:+req.body.lon])}catch(e){if(e.code==='23505')return res.status(409).json({error:'duplicate name in this area'});throw e}
-  await logAct(req,'regions',id,'update',{status:st,name_ar:nm});res.json({ok:true})});
+  const cur=await pool.query('select * from regions where id=$1',[id]);if(!cur.rows[0])return res.status(404).json({error:'not found'});
+  const b=req.body||{};const keys=Object.keys(b).filter(k=>b[k]!=null&&k!=='reason');
+  const canEdit=hasAny(req,geoPerm(cur.rows[0].level,'edit'),'villages.edit','geography.manage');
+  const canVerify=hasAny(req,'villages.verify','geography.manage');
+  const onlyStatus=keys.every(k=>k==='status');
+  if(!canEdit&&!(canVerify&&onlyStatus))return res.status(403).json({error:'forbidden'});
+  const st=b.status;if(st&&!STATUSES.includes(st))return res.status(400).json({error:'bad status'});
+  const nm=b.name_ar;if(nm!=null&&(typeof nm!=='string'||!nm.trim()||nm.length>120))return res.status(400).json({error:'bad name'});
+  let pid=null;
+  if(b.parent_id!=null){if(!canEdit)return res.status(403).json({error:'forbidden'});pid=parseInt(b.parent_id)||0;if(pid===id)return res.status(400).json({error:'cannot parent to self'});
+   const p=await pool.query('select id,parent_id from regions where id=$1',[pid]);if(!p.rows[0])return res.status(400).json({error:'unknown parent'});
+   let anc=pid,depth=0;while(anc&&depth++<12){if(anc===id)return res.status(400).json({error:'circular parent'});anc=(await pool.query('select parent_id from regions where id=$1',[anc])).rows[0]?.parent_id}}
+  const reason=b.reason?String(b.reason).slice(0,300):null;
+  const oldRow=cur.rows[0];
+  try{await pool.query(`update regions set status=coalesce($2,status),notes=coalesce($3,notes),name_ar=coalesce($4,name_ar),name_norm=coalesce(ar_norm($4),name_norm),lat=coalesce($5,lat),lon=coalesce($6,lon),alt_name=coalesce($7,alt_name),source_name=coalesce($8,source_name),source_url=coalesce($9,source_url),parent_id=coalesce($10,parent_id) where id=$1`,
+   [id,st||null,b.notes?String(b.notes).slice(0,300):null,nm?nm.trim():null,b.lat==null||isNaN(+b.lat)?null:+b.lat,b.lon==null||isNaN(+b.lon)?null:+b.lon,b.alt_name?String(b.alt_name).slice(0,120):null,b.source_name?String(b.source_name).slice(0,200):null,b.source_url?String(b.source_url).slice(0,400):null,pid])}catch(e){if(e.code==='23505')return res.status(409).json({error:'duplicate name in this area'});throw e}
+  const nw=await pool.query('select * from regions where id=$1',[id]);
+  await pool.query('insert into region_history(region_id,changed_by,reason,old,new) values($1,$2,$3,$4,$5)',[id,req.u.id,reason,oldRow,nw.rows[0]]);
+  await logAct(req,'regions',id,'update',{status:st,name_ar:nm,reason});res.json({ok:true})});
  app.delete('/api/admin/regions/:id',NEED(null),async(req,res)=>{const id=parseInt(req.params.id)||0;
   const cur=await pool.query('select id,level,name_ar from regions where id=$1',[id]);if(!cur.rows[0])return res.status(404).json({error:'not found'});
-  if(!hasP(req,geoPerm(cur.rows[0].level,'delete')))return res.status(403).json({error:'forbidden'});
+  if(!hasAny(req,geoPerm(cur.rows[0].level,'delete'),'villages.delete','geography.manage'))return res.status(403).json({error:'forbidden'});
   const kids=await pool.query('select count(*) c from regions where parent_id=$1',[id]);
   const biz=await pool.query('select count(*) c from businesses where region_id=$1',[id]);
   if(+kids.rows[0].c||+biz.rows[0].c)return res.status(409).json({error:'has children or businesses',children:+kids.rows[0].c,businesses:+biz.rows[0].c});
   await pool.query('delete from regions where id=$1',[id]);await logAct(req,'regions',id,'delete',{name_ar:cur.rows[0].name_ar});res.json({ok:true})});
+ // region change history / undo / merge / bulk review (phase B)
+ app.get('/api/admin/regions/:id',NEED(null),async(req,res)=>{const id=parseInt(req.params.id)||0;
+  if(!hasAny(req,'geo.view','villages.view','geography.manage'))return res.status(403).json({error:'forbidden'});
+  const r=await pool.query('select * from regions where id=$1',[id]);if(!r.rows[0])return res.status(404).json({error:'not found'});res.json(r.rows[0])});
+ app.get('/api/admin/regions/:id/history',NEED(null),async(req,res)=>{const id=parseInt(req.params.id)||0;
+  if(!hasAny(req,'geo.view','villages.view','geography.manage'))return res.status(403).json({error:'forbidden'});
+  const r=await pool.query(`select h.id,h.changed_at,h.reason,h.old,h.new,u.email user_email,u.name user_name from region_history h left join users u on u.id=h.changed_by where h.region_id=$1 order by h.id desc limit 50`,[id]);res.json(r.rows)});
+ app.post('/api/admin/regions/:id/undo',NEED(null),async(req,res)=>{const id=parseInt(req.params.id)||0;
+  const cur=await pool.query('select * from regions where id=$1',[id]);if(!cur.rows[0])return res.status(404).json({error:'not found'});
+  if(!hasAny(req,geoPerm(cur.rows[0].level,'edit'),'villages.edit','geography.manage'))return res.status(403).json({error:'forbidden'});
+  const h=await pool.query('select * from region_history where region_id=$1 order by id desc limit 1',[id]);
+  if(!h.rows[0])return res.status(404).json({error:'no history'});
+  const o=h.rows[0].old;
+  try{await pool.query('update regions set name_ar=$2,name_norm=ar_norm($2),alt_name=$3,status=$4,lat=$5,lon=$6,notes=$7,source_name=$8,source_url=$9,parent_id=$10 where id=$1',
+   [id,o.name_ar,o.alt_name||null,o.status,o.lat,o.lon,o.notes||null,o.source_name||null,o.source_url||null,o.parent_id])}catch(e){if(e.code==='23505')return res.status(409).json({error:'undo would duplicate a name'});throw e}
+  const nw=await pool.query('select * from regions where id=$1',[id]);
+  await pool.query('insert into region_history(region_id,changed_by,reason,old,new) values($1,$2,$3,$4,$5)',[id,req.u.id,'تراجع عن آخر تعديل',cur.rows[0],nw.rows[0]]);
+  await logAct(req,'regions',id,'undo',{restored_from:h.rows[0].id});res.json({ok:true})});
+ app.post('/api/admin/regions/merge',NEED(null),async(req,res)=>{const{source_id,target_id,confirm}=req.body||{};
+  const sid=parseInt(source_id)||0,tid=parseInt(target_id)||0;
+  if(!sid||!tid||sid===tid)return res.status(400).json({error:'bad ids'});
+  if(!hasAny(req,'villages.merge','geography.manage'))return res.status(403).json({error:'forbidden'});
+  const src=await pool.query('select * from regions where id=$1',[sid]),tgt=await pool.query('select * from regions where id=$1',[tid]);
+  if(!src.rows[0]||!tgt.rows[0])return res.status(404).json({error:'not found'});
+  const kids=await pool.query('select count(*) c from regions where parent_id=$1',[sid]);
+  const biz=await pool.query('select count(*) c from businesses where region_id=$1',[sid]);
+  if(confirm!=='YES')return res.json({preview:true,source:src.rows[0].name_ar,target:tgt.rows[0].name_ar,children:+kids.rows[0].c,businesses:+biz.rows[0].c});
+  await pool.query('update regions set parent_id=$2 where parent_id=$1',[sid,tid]);
+  await pool.query('update businesses set region_id=$2 where region_id=$1',[sid,tid]);
+  await pool.query('insert into region_history(region_id,changed_by,reason,old,new) values($1,$2,$3,$4,$5)',[tid,req.u.id,'دمج سجل مكرر: '+src.rows[0].name_ar,tgt.rows[0],(await pool.query('select * from regions where id=$1',[tid])).rows[0]]);
+  await pool.query('delete from regions where id=$1',[sid]);
+  await logAct(req,'regions',tid,'merge',{source_id:sid,source_name:src.rows[0].name_ar,children:+kids.rows[0].c,businesses:+biz.rows[0].c});res.json({ok:true,moved_children:+kids.rows[0].c,moved_businesses:+biz.rows[0].c})});
+ app.post('/api/admin/regions/bulk-status',NEED(null),async(req,res)=>{const{ids,status,reason}=req.body||{};
+  if(!Array.isArray(ids)||!ids.length||ids.length>500||!STATUSES.includes(status))return res.status(400).json({error:'invalid'});
+  if(!hasAny(req,'villages.verify','villages.edit','geography.manage'))return res.status(403).json({error:'forbidden'});
+  const out=[];
+  for(const raw of ids){const id=parseInt(raw)||0;const cur=await pool.query('select * from regions where id=$1',[id]);
+   if(!cur.rows[0]){out.push({id,ok:false,error:'not found'});continue}
+   if(!hasAny(req,geoPerm(cur.rows[0].level,'edit'),'villages.edit','villages.verify','geography.manage')){out.push({id,ok:false,error:'forbidden'});continue}
+   await pool.query('update regions set status=$2 where id=$1',[id,status]);
+   const nw=await pool.query('select * from regions where id=$1',[id]);
+   await pool.query('insert into region_history(region_id,changed_by,reason,old,new) values($1,$2,$3,$4,$5)',[id,req.u.id,reason?String(reason).slice(0,300):'تغيير حالة جماعي',cur.rows[0],nw.rows[0]]);
+   out.push({id,ok:true})}
+  await logAct(req,'regions',null,'bulk_status',{status,count:out.filter(o=>o.ok).length,reason});res.json({results:out})});
+ app.get('/api/admin/regions-review',NEED(null),async(req,res)=>{
+  if(!hasAny(req,'geo.view','villages.view','geography.manage'))return res.status(403).json({error:'forbidden'});
+  const cols='id,parent_id,level,name_ar,alt_name,status,lat,lon,source_name,notes';
+  const q=async w=>(await pool.query(`select ${cols} from regions where ${w} order by level,id limit 300`)).rows;
+  const dups=await pool.query(`select name_norm,array_agg(id) ids,array_agg(name_ar) names,count(*) c from regions group by name_norm having count(*)>1 order by c desc limit 50`);
+  res.json({unverified:await q("status='unverified'"),under_review:await q("status='under_review'"),needs_correction:await q("status='needs_correction'"),no_source:await q('source_name is null'),no_coords:await q('lat is null'),duplicates:dups.rows})});
  // stats
  app.get('/api/admin/stats',NEED('reports.stats'),async(req,res)=>{const g=async q=>(await pool.query(q)).rows;
   const[rl,bs,us,pend]=await Promise.all([g('select level,count(*) c from regions group by level'),g('select state,count(*) c from businesses group by state'),g("select status,count(*) c from users group by status"),g("select count(*) c from businesses where state='pending'")]);
   res.json({regions:rl,businesses:bs,users:us,pending:+pend[0].c})});
  // CSV import/export (geo.import_export / reports.export)
- app.post('/api/admin/import/regions',NEED('geo.import_export'),async(req,res)=>{const csv=String((req.body||{}).csv||'');if(!csv.trim())return res.status(400).json({error:'empty'});
+ app.post('/api/admin/import/regions',NEED(null),async(req,res)=>{if(!hasAny(req,'geo.import_export','villages.import','geography.manage'))return res.status(403).json({error:'forbidden'});const csv=String((req.body||{}).csv||'');if(!csv.trim())return res.status(400).json({error:'empty'});
   const out={inserted:0,skipped:0,errors:[]};
   for(const[line,i]of csv.split(/\r?\n/).map((l,i)=>[l,i+1])){if(!line.trim()||i===1&&/parent_id/i.test(line))continue;
    const c=line.split(',').map(x=>x.trim());const[pid,lvl,nm,st]=[parseInt(c[0]),c[1],c[2],c[3]];
@@ -142,7 +206,7 @@ module.exports=function make(pool,secret){
   ['geo.view','مشاهدة المناطق'],['geo.add_city','إضافة مدينة'],['geo.edit_city','تعديل مدينة'],['geo.delete_city','حذف مدينة'],['geo.add_village','إضافة قرية'],['geo.edit_village','تعديل قرية'],['geo.delete_village','حذف قرية'],['geo.manage_districts','إدارة الأحياء والعزب والتوابع'],['geo.import_export','استيراد وتصدير البيانات الجغرافية'],
   ['biz.view','مشاهدة الأنشطة'],['biz.add','إضافة نشاط'],['biz.edit','تعديل نشاط'],['biz.delete','حذف نشاط'],['biz.approve','اعتماد الأنشطة'],['biz.reject','رفض الأنشطة'],['biz.review','مراجعة الأنشطة المعلقة'],
   ['content.categories','إدارة التصنيفات'],['content.images','إدارة الصور'],['content.business_data','إدارة بيانات الأنشطة'],['content.pages','إدارة الصفحات والمحتوى'],
-  ['reports.audit','مشاهدة سجل التدقيق'],['reports.export','تصدير التقارير'],['reports.stats','مشاهدة إحصائيات النظام'],
+  ['villages.view','مشاهدة القرى والمناطق'],['villages.create','إضافة قرية أو منطقة'],['villages.edit','تعديل بيانات القرى'],['villages.delete','حذف قرية أو منطقة'],['villages.verify','تغيير حالة التوثيق'],['villages.merge','دمج السجلات المكررة'],['villages.import','استيراد بيانات القرى'],['villages.export','تصدير بيانات القرى'],['geography.manage','الإدارة الكاملة للجغرافيا'],['reports.audit','مشاهدة سجل التدقيق'],['reports.export','تصدير التقارير'],['reports.stats','مشاهدة إحصائيات النظام'],
   ['system.settings','إدارة الإعدادات'],['system.backups','إدارة النسخ الاحتياطية'],['system.permissions','إدارة الصلاحيات العامة']];
  app.get('/api/admin/permissions',NEED(null),async(req,res)=>{res.json(CATALOG.map(([key,label_ar])=>({key,label_ar})))});
  // roles CRUD
