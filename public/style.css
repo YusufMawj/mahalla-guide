@@ -1,0 +1,24 @@
+:root{--bg:#f6f3ea;--card:#fff;--ink:#16303a;--mut:#5d6f75;--nile:#1f6f8b;--green:#3d8b4f;--gold:#c9962b;--line:#e2dccb}
+[data-theme=dark]{--bg:#0e1b24;--card:#15293a;--ink:#eaf1f3;--mut:#9fb3bb;--line:#233a4a;--nile:#5fb4d1}
+*{box-sizing:border-box}body{margin:0;font-family:"Segoe UI",Tahoma,"Noto Naskh Arabic",sans-serif;background:var(--bg);color:var(--ink);line-height:1.7}
+a{color:var(--nile);text-decoration:none}
+.top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem;padding:.7rem 1rem;background:var(--nile);color:#fff;position:sticky;top:0;z-index:5}
+.top a,.top button{color:#fff}.logo{font-weight:700;font-size:1.15rem}.logo small{opacity:.7;font-size:.7rem;margin-inline-start:.4rem}
+nav{display:flex;gap:1rem;align-items:center}nav button{background:none;border:0;font-size:1.1rem;cursor:pointer}
+main{max-width:1000px;margin:auto;padding:1rem}
+.hero{background:linear-gradient(160deg,#1c3f66,#1f6f8b 55%,#3d8b4f);color:#fff;border-radius:16px;padding:2rem 1rem;text-align:center}
+.hero h1{margin:.2rem 0}.hero p{opacity:.9}
+.search{display:flex;gap:.5rem;flex-wrap:wrap;justify-content:center;margin-top:1rem}
+.search input,.search select,form input,form select,form textarea{padding:.7rem;border-radius:10px;border:1px solid var(--line);font:inherit;background:var(--card);color:var(--ink)}
+.search input{flex:1 1 260px}
+button.p,.btn{background:var(--gold);color:#fff;border:0;border-radius:10px;padding:.7rem 1.2rem;font:inherit;cursor:pointer;display:inline-block}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:.8rem;margin:1rem 0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:.9rem}
+.card h3{margin:.1rem 0}
+.badge{display:inline-block;font-size:.75rem;padding:.1rem .5rem;border-radius:999px;border:1px solid}
+.b-confirmed_official{color:var(--green);border-color:var(--green)}.b-reported_secondary{color:var(--gold);border-color:var(--gold)}.b-unverified{color:#b04a3a;border-color:#b04a3a}
+.empty{padding:1.5rem;text-align:center;color:var(--mut);background:var(--card);border:1px dashed var(--line);border-radius:12px}
+h2{margin-top:1.6rem}.cats{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:.6rem}
+.cats .card{text-align:center;color:var(--ink)}form{display:grid;gap:.7rem;max-width:520px}
+footer{text-align:center;color:var(--mut);padding:1.5rem 1rem;font-size:.85rem}.note{color:var(--mut);font-size:.9rem}
+.src li{font-size:.9rem}
