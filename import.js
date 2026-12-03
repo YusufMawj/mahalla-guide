@@ -1,11 +1,21 @@
 // Phase D: bulk activities import (Excel/CSV) - routes mounted inside make()
+function parseCSV(text){const rows=[];let row=[],cur='',q=false;
+ for(let i=0;i<text.length;i++){const c=text[i];
+  if(q){if(c==='"'){if(text[i+1]==='"'){cur+='"';i++}else q=false}else cur+=c}
+  else if(c==='"')q=true;
+  else if(c===','){row.push(cur);cur=''}
+  else if(c==='\n'){row.push(cur);rows.push(row);row=[];cur=''}
+  else if(c==='\r'){}
+  else cur+=c}
+ if(cur!==''||row.length){row.push(cur);rows.push(row)}
+ return rows}
 const XLSX=require('xlsx'),crypto=require('crypto');
 module.exports=function(app,pool,H){
  const{NEED,logAct,hasP,CLD,cldSign,MAX_IMG_MB}=H;
  const HEADERS=['activity_name','village_name','category','address','description','phone','latitude','longitude','whatsapp','website','facebook','instagram','image_url','source','verification_status'];
  const TEMPLATE_ROWS=[['نشاط تجريبي للحلويات','المحلة الكبرى','حلويات','شارع الجمهورية','وصف مختصر للنشاط','0402222333','30.969','31.167','01000000000','https://example.com','https://facebook.com/page','https://instagram.com/acct','https://example.com/image.jpg','مصدر البيانات','unverified']];
  const digits=s=>String(s||'').replace(/\D/g,'');
- const okPhone=s=>{const d=digits(s);return !s||d.length===0||(d.length>=7&&d.length<=15)};
+ const okPhone=s=>{if(s==null||String(s).trim()==='')return true;let t=String(s).replace(/[٠-٩]/g,d=>String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));t=t.replace(/[\s\-+()]/g,'');return /^\d{7,15}$/.test(t)};
  const okCoord=(v,lo,hi)=>v==null||v===''||(!isNaN(+v)&&+v>=lo&&+v<=hi);
  const okUrl=s=>!s||/^https?:\/\/\S+\.\S+/i.test(String(s));
  const normKey=async(vals,sql)=>{const out={};if(!vals.length)return out;
@@ -59,8 +69,10 @@ module.exports=function(app,pool,H){
   const rawBuf=Buffer.from(String(content_base64),'base64');
   const isCsv=/\.csv$/i.test(String(filename||''))||!(rawBuf[0]===0x50&&rawBuf[1]===0x4B);
   let wb;try{wb=isCsv?XLSX.read(rawBuf.toString('utf8').replace(/^\uFEFF/,''),{type:'string'}):XLSX.read(rawBuf,{type:'buffer'})}catch(e){return res.status(400).json({error:'تعذر قراءة الملف - تأكد أنه XLSX أو CSV سليم'})}
-  const ws=wb.Sheets[wb.SheetNames[0]];if(!ws)return res.status(400).json({error:'الملف لا يحتوي أوراقًا'});
-  const aoa=XLSX.utils.sheet_to_json(ws,{header:1,defval:''});
+  let aoa;
+  if(isCsv){aoa=parseCSV(rawBuf.toString('utf8').replace(/^\uFEFF/,''))}
+  else{const ws=wb.Sheets[wb.SheetNames[0]];if(!ws)return res.status(400).json({error:'الملف لا يحتوي أوراقًا'});
+   aoa=XLSX.utils.sheet_to_json(ws,{header:1,defval:''})}
   const hdr=(aoa[0]||[]).map(h=>String(h).trim());
   const col=k=>hdr.indexOf(k);
   if(col('activity_name')<0||col('village_name')<0||col('category')<0)return res.status(400).json({error:'أعمدة إلزامية مفقودة: activity_name, village_name, category'});
@@ -75,7 +87,7 @@ module.exports=function(app,pool,H){
   for(const r of rows){
    const[st,err,reg,cat]=classify(r,ctx);let status=st||'pending',error=err,mBiz=null;
    if(status==='unknown_geo')nGeo++;else if(status==='unknown_cat')nCat++;else if(status==='invalid')nInv++;
-   if(!status&&reg){
+   if(!st&&reg){
     const dup=await findDup(reg.id,r.activity_name,r.phone,pool);
     if(dup){status=dup.kind;mBiz=dup.biz.id;error=dup.why;if(dup.kind==='dup_exact')nDup++;else nPos++}}
    await pool.query(`insert into import_rows(batch_id,row_num,raw,status,error,region_id,category_id,match_business_id,decision) values($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
