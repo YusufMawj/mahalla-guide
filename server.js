@@ -30,7 +30,9 @@ module.exports=function build(pool,secret,base){const app=make(pool,secret);cons
 async function boot(pool){const fs=require('fs');
  for(const f of ['db/migration_002.sql','db/coords_002.sql','db/migration_003.sql','db/migration_004.sql','db/migration_005.sql','db/migration_006.sql'])await pool.query(fs.readFileSync(path.join(__dirname,f),'utf8'));
  const e=process.env.ADMIN_EMAIL,h=process.env.ADMIN_PASSWORD_HASH;
- if(e&&h){await pool.query("insert into users(email,password_hash,role) values($1,$2,'super_admin') on conflict (email) do update set password_hash=excluded.password_hash,role='super_admin'",[e,h]);await pool.query("update users set role_id=(select id from roles where slug='super_admin') where email=$1 and role_id is null",[e]);}}
+ if(e&&h){const ins=await pool.query("insert into users(email,password_hash,role) values($1,$2,'super_admin') on conflict (email) do nothing returning id",[e,h]);
+  await pool.query("update users set role='super_admin',role_id=(select id from roles where slug='super_admin') where email=$1",[e]);
+  if(!ins.rows[0]&&process.env.FORCE_ADMIN_PASSWORD_RESET==='1')await pool.query("update users set password_hash=$2,must_change_password=true,status='active' where email=$1",[e,h]);}}
 module.exports.boot=boot;
 if(require.main===module){const secret=process.env.SESSION_SECRET;const base=process.env.PUBLIC_URL||'';
  boot(pool).then(()=>module.exports(pool,secret,base).listen(process.env.PORT||3000,()=>console.log('up'))).catch(e=>{console.error('boot failed',e.message);process.exit(1)})}
