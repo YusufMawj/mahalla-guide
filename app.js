@@ -3,7 +3,7 @@ function hashPw(pw){const s=crypto.randomBytes(16).toString('hex');return s+':'+
 function checkPw(pw,h){const[s,x]=h.split(':');const y=crypto.scryptSync(pw,s,64).toString('hex');return crypto.timingSafeEqual(Buffer.from(x),Buffer.from(y))}
 module.exports=function make(pool,secret){
  if(!secret)throw new Error('SESSION_SECRET required');
- const app=express();app.disable('x-powered-by');app.use(express.json({limit:'50kb'}));
+ const app=express();app.set('trust proxy',true);app.disable('x-powered-by');app.use(express.json({limit:'50kb'}));
  const sign=p=>{const b=Buffer.from(JSON.stringify({...p,exp:Date.now()+8*3600e3})).toString('base64url');return b+'.'+crypto.createHmac('sha256',secret).update(b).digest('base64url')};
  const verify=t=>{try{const[b,m]=t.split('.');const e=crypto.createHmac('sha256',secret).update(b).digest('base64url');if(m.length!==e.length||!crypto.timingSafeEqual(Buffer.from(m),Buffer.from(e)))return null;const p=JSON.parse(Buffer.from(b,'base64url'));return p.exp>Date.now()?p:null}catch{return null}};
  const auth=(...roles)=>(req,res,next)=>{const p=verify((req.headers.authorization||'').replace('Bearer ',''));if(!p)return res.status(401).json({error:'unauthorized'});if(roles.length&&!roles.includes(p.role))return res.status(403).json({error:'forbidden'});req.user=p;next()};
