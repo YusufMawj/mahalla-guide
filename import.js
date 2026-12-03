@@ -91,7 +91,7 @@ module.exports=function(app,pool,H){
   if(rows.length>5000)return res.status(400).json({error:'الحد الأقصى 5000 صف في الملف الواحد'});
   const ctx=await matchRows(rows);
   const b=await pool.query(`insert into import_batches(user_id,filename,status,total) values($1,$2,'preview',$3) returning id`,[req.user.id,String(filename||'ملف').slice(0,200),rows.length]);
-  const bid=b.rows[0].id;let nInv=0,nGeo=0,nCat=0,nDup=0,nPos=0;
+  const bid=b.rows[0].id;let nInv=0,nGeo=0,nCat=0,nDup=0,nPos=0;const prepared=[];
   for(const r of rows){
    const[st,err,reg,cat]=classify(r,ctx);let status=st||'pending',error=err,mBiz=null;
    if(status==='unknown_geo')nGeo++;else if(status==='unknown_cat')nCat++;else if(status==='invalid')nInv++;
@@ -101,8 +101,14 @@ module.exports=function(app,pool,H){
     else if((ctx.dupName[r.activity_name]||[]).some(b=>b.region_id===reg.id)){const b=ctx.dupName[r.activity_name].find(b=>b.region_id===reg.id);dup={kind:'dup_exact',biz:b,why:'نفس الاسم في نفس القرية ("'+b.name_ar+'")'}}
     else if(ctx.dupSim[r.activity_name]&&ctx.dupSim[r.activity_name].region_id===reg.id){const b=ctx.dupSim[r.activity_name];dup={kind:'dup_possible',biz:b,why:'تشابه الاسم ('+Math.round(+b.sim*100)+'%) مع "'+b.name_ar+'"'}}
     if(dup){status=dup.kind;mBiz=dup.biz.id;error=dup.why;if(dup.kind==='dup_exact')nDup++;else nPos++}}
-   await pool.query(`insert into import_rows(batch_id,row_num,raw,status,error,region_id,category_id,match_business_id,decision) values($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-    [bid,r.row_num,JSON.stringify(r),status,error,reg?reg.id:null,cat?cat.id:null,mBiz,status==='pending'?'new':status.startsWith('dup')?'skip':null])}
+   prepared.push([r.row_num,JSON.stringify(r),status,error,reg?reg.id:null,cat?cat.id:null,mBiz,status==='pending'?'new':status.startsWith('dup')?'skip':null])}
+  for(let i=0;i<prepared.length;i+=200){
+   const ch=prepared.slice(i,i+200);
+   await pool.query(`insert into import_rows(batch_id,row_num,raw,status,error,region_id,category_id,match_business_id,decision)
+    select $1,u.row_num,u.raw::jsonb,u.status,u.error,u.region_id,u.category_id,u.match_business_id,u.decision
+    from unnest($2::int[],$3::text[],$4::text[],$5::text[],$6::int[],$7::int[],$8::int[],$9::text[])
+      as u(row_num,raw,status,error,region_id,category_id,match_business_id,decision)`,
+    [bid,ch.map(x=>x[0]),ch.map(x=>x[1]),ch.map(x=>x[2]),ch.map(x=>x[3]),ch.map(x=>x[4]),ch.map(x=>x[5]),ch.map(x=>x[6]),ch.map(x=>x[7])])}
   await pool.query('update import_batches set rejected=$2 where id=$1',[bid,nInv]);
   await logAct(req,'import',bid,'preview',{filename,rows:rows.length});
   res.json({batch_id:bid,total:rows.length,invalid:nInv,unknown_geo:nGeo,unknown_cat:nCat,dup_exact:nDup,dup_possible:nPos,ready:rows.length-nInv-nGeo-nCat-nDup-nPos})});
