@@ -28,7 +28,7 @@ module.exports=function build(pool,secret,base){const app=make(pool,secret);cons
   r.type('xml').send(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>${base}/</loc></url>${x.rows.map(v=>`<url><loc>${base}/region/${v.id}</loc></url>`).join('')}${bz.rows.map(b=>`<url><loc>${base}/business/${b.id}</loc></url>`).join('')}</urlset>`)});
  outer.use(app);outer.use(express.static(path.join(__dirname,'public')));return outer};
 async function boot(pool){const fs=require('fs');
- for(const f of ['db/migration_002.sql','db/coords_002.sql','db/migration_003.sql','db/migration_004.sql'])await pool.query(fs.readFileSync(path.join(__dirname,f),'utf8'));
+ for(const f of ['db/migration_002.sql','db/coords_002.sql','db/migration_003.sql','db/migration_004.sql','db/migration_005.sql','db/migration_006.sql'])await pool.query(fs.readFileSync(path.join(__dirname,f),'utf8'));
  const e=process.env.ADMIN_EMAIL,h=process.env.ADMIN_PASSWORD_HASH;
  if(e&&h)await pool.query("insert into users(email,password_hash,role) values($1,$2,'super_admin') on conflict (email) do update set password_hash=excluded.password_hash,role='super_admin'",[e,h]);}
 module.exports.boot=boot;

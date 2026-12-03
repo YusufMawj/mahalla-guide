@@ -7,7 +7,7 @@ module.exports=function make(pool,secret){
  const sign=p=>{const b=Buffer.from(JSON.stringify({...p,exp:Date.now()+8*3600e3})).toString('base64url');return b+'.'+crypto.createHmac('sha256',secret).update(b).digest('base64url')};
  const verify=t=>{try{const[b,m]=t.split('.');const e=crypto.createHmac('sha256',secret).update(b).digest('base64url');if(m.length!==e.length||!crypto.timingSafeEqual(Buffer.from(m),Buffer.from(e)))return null;const p=JSON.parse(Buffer.from(b,'base64url'));return p.exp>Date.now()?p:null}catch{return null}};
  const auth=(...roles)=>(req,res,next)=>{const p=verify((req.headers.authorization||'').replace('Bearer ',''));if(!p)return res.status(401).json({error:'unauthorized'});if(roles.length&&!roles.includes(p.role))return res.status(403).json({error:'forbidden'});req.user=p;next()};
- const loginLimit=rateLimit({windowMs:60e3,limit:5,standardHeaders:true,legacyHeaders:false});
+ const loginLimit=rateLimit({windowMs:60e3,limit:+(process.env.LOGIN_RATE_LIMIT||5),standardHeaders:true,legacyHeaders:false});
  const subLimit=rateLimit({windowMs:60e3,limit:10});
  // public: geography
  app.get('/api/regions',async(req,res)=>{const{parent,level}=req.query;
@@ -32,26 +32,44 @@ module.exports=function make(pool,secret){
   if(String(new_password||'').length<10)return res.status(400).json({error:'weak password'});
   const r=await pool.query('select password_hash from users where id=$1',[req.user.id]);
   if(!r.rows[0]||!checkPw(String(old_password||''),r.rows[0].password_hash))return res.status(401).json({error:'invalid credentials'});
-  await pool.query('update users set password_hash=$1 where id=$2',[hashPw(String(new_password)),req.user.id]);res.json({ok:true})});
+  await pool.query("update users set password_hash=$1,must_change_password=false,status=case when status='pending' then 'active' else status end where id=$2",[hashPw(String(new_password)),req.user.id]);res.json({ok:true})});
  // community submission: always pending
  app.post('/api/submissions',subLimit,async(req,res)=>{const{name_ar,region_id,address,phone,category_id,description}=req.body||{};
   if(!name_ar||typeof name_ar!=='string'||name_ar.length>120||!Number.isInteger(region_id))return res.status(400).json({error:'invalid'});
   const ok=await pool.query(`select 1 from regions where id=$1`,[region_id]);if(!ok.rowCount)return res.status(400).json({error:'unknown region'});
   const r=await pool.query(`insert into businesses(region_id,name_ar,address,phone,category_id,description,state,data_origin) values($1,$2,$3,$4,$5,$6,'pending','community_submitted') returning id,state`,[region_id,name_ar,address?String(address).slice(0,300):null,phone?String(phone).slice(0,30):null,Number.isInteger(category_id)?category_id:null,description?String(description).slice(0,1000):null]);res.status(201).json(r.rows[0])});
  app.post('/api/auth/login',loginLimit,async(req,res)=>{const{email,password}=req.body||{};
-  const r=await pool.query('select id,password_hash,role from users where email=$1',[String(email||'')]);
-  if(!r.rows[0]||!checkPw(String(password||''),r.rows[0].password_hash))return res.status(401).json({error:'invalid credentials'});
-  res.json({token:sign({id:r.rows[0].id,role:r.rows[0].role})})});
- // moderation: scoped by region
- app.get('/api/admin/pending',auth('super_admin','admin','village_editor','moderator'),async(req,res)=>{
+  const r=await pool.query('select id,password_hash,role,status,must_change_password from users where email=$1',[String(email||'')]);
+  if(!r.rows[0]||!checkPw(String(password||''),r.rows[0].password_hash)){await pool.query("insert into audit_log(table_name,action,new,ip,result) values('auth','login_failed',$1,$2,'fail')",[JSON.stringify({email:String(email||'').slice(0,120)}),req.ip||null]).catch(()=>{});return res.status(401).json({error:'invalid credentials'})}
+  if(r.rows[0].status==='suspended'){await pool.query("insert into audit_log(user_id,table_name,action,ip,result) values($1,'auth','login_blocked_suspended',$2,'fail')",[r.rows[0].id,req.ip||null]).catch(()=>{});return res.status(403).json({error:'account suspended'})}
+  await pool.query('update users set last_login=now() where id=$1',[r.rows[0].id]);
+  await pool.query("insert into audit_log(user_id,table_name,action,ip) values($1,'auth','login_ok',$2)",[r.rows[0].id,req.ip||null]).catch(()=>{});
+  res.json({token:sign({id:r.rows[0].id,role:r.rows[0].role,mcp:r.rows[0].must_change_password||undefined})})});
+ // ---- Phase 2: RBAC + admin management
+ const LEGACY={super_admin:['*'],admin:['users.view','geo.view','geo.add_city','geo.edit_city','geo.delete_city','geo.add_village','geo.edit_village','geo.delete_village','geo.manage_districts','geo.import_export','biz.view','biz.add','biz.edit','biz.delete','biz.approve','biz.reject','biz.review','content.categories','content.images','content.business_data','content.pages','reports.audit','reports.export','reports.stats','system.settings','system.backups'],moderator:['biz.view','biz.review','biz.approve','biz.reject','reports.stats'],village_editor:['biz.view','biz.review','biz.approve','biz.reject','biz.add','biz.edit'],business_owner:[],viewer:['geo.view','biz.view','reports.stats'],custom:[]};
+ const loadUser=async id=>(await pool.query('select id,email,name,role,role_id,status,must_change_password,extra_perms,denied_perms from users where id=$1',[id])).rows[0];
+ const effPerms=async u=>{if(u.role==='super_admin')return new Set(['*']);let base=LEGACY[u.role]||[];
+  if(u.role_id){const r=await pool.query('select perms from roles where id=$1',[u.role_id]);if(r.rows[0])base=r.rows[0].perms}
+  return new Set([...base,...u.extra_perms].filter(p=>!u.denied_perms.includes(p)))};
+ const NEED=p=>async(req,res,next)=>{const pl=verify((req.headers.authorization||'').replace('Bearer ',''));if(!pl)return res.status(401).json({error:'unauthorized'});
+  const u=await loadUser(pl.id);if(!u)return res.status(401).json({error:'unauthorized'});
+  if(u.status==='suspended')return res.status(403).json({error:'account suspended'});
+  req.user={id:u.id,email:u.email,role:u.role};req.u=u;req.perms=await effPerms(u);
+  if(p&&!req.perms.has(p)&&!req.perms.has('*'))return res.status(403).json({error:'forbidden'});next()};
+ const hasP=(req,p)=>req.perms.has('*')||req.perms.has(p);
+ const logAct=async(req,table,rowId,action,details,result)=>{await pool.query('insert into audit_log(user_id,table_name,row_id,action,new,ip,result) values($1,$2,$3,$4,$5,$6,$7)',[req.user?req.user.id:null,table,rowId||null,action,details?JSON.stringify(details):null,req.ip||null,result||'ok']).catch(()=>{})};
+ // moderation: scoped by region for non-staff roles
+ app.get('/api/admin/pending',NEED('biz.review'),async(req,res)=>{
   const r=await pool.query(`select id,name_ar,region_id,address,phone from businesses where state='pending' and can_edit_region($1,region_id) order by id`,[req.user.id]);res.json(r.rows)});
- app.post('/api/admin/businesses/:id/:action',auth('super_admin','admin','village_editor','moderator'),async(req,res)=>{
+ app.post('/api/admin/businesses/:id/:action',NEED(null),async(req,res)=>{
   const st={approve:'published',reject:'rejected'}[req.params.action];if(!st)return res.status(400).json({error:'bad action'});
+  if(!hasP(req,st==='published'?'biz.approve':'biz.reject'))return res.status(403).json({error:'forbidden'});
   const b=await pool.query('select region_id from businesses where id=$1',[parseInt(req.params.id)||0]);if(!b.rows[0])return res.status(404).json({error:'not found'});
   const ok=await pool.query('select can_edit_region($1,$2) ok',[req.user.id,b.rows[0].region_id]);if(!ok.rows[0].ok)return res.status(403).json({error:'outside your region'});
-  await pool.query(`update businesses set state=$1,updated_at=now() where id=$2`,[st,req.params.id]);res.json({ok:true,state:st})});
+  await pool.query(`update businesses set state=$1,updated_at=now() where id=$2`,[st,req.params.id]);
+  await logAct(req,'businesses',req.params.id,st==='published'?'approve':'reject',null);res.json({ok:true,state:st})});
 
- // ---- v1 additions: categories, business detail, map data, admin
+ // categories, business detail, map data
  app.get('/api/categories',async(req,res)=>{res.json((await pool.query('select id,name_ar,slug from categories order by id')).rows)});
  app.get('/api/map',async(req,res)=>{const r=await pool.query(`select id,name_ar,status,lat,lon,coord_note from regions where level='village' and lat is not null order by id`);
   res.json({note:'مواضع تقريبية من مجموعة بيانات ثانوية وليست حدودًا إدارية ولا مواقع رسمية',points:r.rows,
@@ -59,31 +77,139 @@ module.exports=function make(pool,secret){
  app.get('/api/businesses/:id',async(req,res)=>{const id=parseInt(req.params.id);if(!id)return res.status(400).json({error:'bad id'});
   const r=await pool.query(`select b.id,b.name_ar,b.description,b.address,b.phone,b.whatsapp,b.hours,b.website,b.lat,b.lon,b.operating,b.verified,b.data_origin,b.updated_at,b.region_id,rg.name_ar region_name,c.name_ar category_name from businesses b join regions rg on rg.id=b.region_id left join categories c on c.id=b.category_id where b.id=$1 and b.state='published'`,[id]);
   if(!r.rows[0])return res.status(404).json({error:'not found'});res.json(r.rows[0])});
- const STAFF=['super_admin','admin','village_editor','moderator'];
- app.get('/api/admin/me',auth(...STAFF),async(req,res)=>{const r=await pool.query('select id,email,role from users where id=$1',[req.user.id]);res.json(r.rows[0])});
+ app.get('/api/admin/me',NEED(null),async(req,res)=>{res.json({id:req.u.id,email:req.u.email,name:req.u.name,role:req.u.role,role_id:req.u.role_id,status:req.u.status,must_change_password:req.u.must_change_password,perms:[...req.perms]})});
  const bizFields=b=>{const t=(v,n)=>v==null||v===''?null:String(v).slice(0,n);const num=v=>v==null||v===''||isNaN(+v)?null:+v;
   return{name_ar:t(b.name_ar,120),description:t(b.description,1000),address:t(b.address,300),phone:t(b.phone,30),whatsapp:t(b.whatsapp,30),hours:t(b.hours,200),website:t(b.website,200),lat:num(b.lat),lon:num(b.lon),category_id:Number.isInteger(b.category_id)?b.category_id:null,operating:['open','temporarily_closed','closed'].includes(b.operating)?b.operating:'open'}};
- app.post('/api/admin/businesses',auth(...STAFF),async(req,res)=>{const b=req.body||{};const f=bizFields(b);
+ app.post('/api/admin/businesses',NEED('biz.add'),async(req,res)=>{const b=req.body||{};const f=bizFields(b);
   if(!f.name_ar||!Number.isInteger(b.region_id))return res.status(400).json({error:'invalid'});
   const ok=await pool.query('select can_edit_region($1,$2) ok',[req.user.id,b.region_id]);if(!ok.rows[0].ok)return res.status(403).json({error:'outside your region'});
   const r=await pool.query(`insert into businesses(region_id,category_id,name_ar,description,address,phone,whatsapp,hours,website,lat,lon,operating,state,data_origin,source_note) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'published','editor',$13) returning id`,[b.region_id,f.category_id,f.name_ar,f.description,f.address,f.phone,f.whatsapp,f.hours,f.website,f.lat,f.lon,f.operating,String(b.source_note||'').slice(0,300)||null]);
-  res.status(201).json(r.rows[0])});
- app.patch('/api/admin/businesses/:id',auth(...STAFF),async(req,res)=>{const id=parseInt(req.params.id)||0;const b=await pool.query('select region_id from businesses where id=$1',[id]);
+  await logAct(req,'businesses',r.rows[0].id,'create',{name_ar:f.name_ar});res.status(201).json(r.rows[0])});
+ app.patch('/api/admin/businesses/:id',NEED('biz.edit'),async(req,res)=>{const id=parseInt(req.params.id)||0;const b=await pool.query('select region_id from businesses where id=$1',[id]);
   if(!b.rows[0])return res.status(404).json({error:'not found'});
   const ok=await pool.query('select can_edit_region($1,$2) ok',[req.user.id,b.rows[0].region_id]);if(!ok.rows[0].ok)return res.status(403).json({error:'outside your region'});
   const f=bizFields(req.body||{});const verified=req.body&&typeof req.body.verified==='boolean'&&['super_admin','admin'].includes(req.user.role)?req.body.verified:null;
-  await pool.query(`update businesses set name_ar=coalesce($2,name_ar),description=coalesce($3,description),address=coalesce($4,address),phone=coalesce($5,phone),whatsapp=coalesce($6,whatsapp),hours=coalesce($7,hours),website=coalesce($8,website),operating=$9,verified=coalesce($10,verified),updated_at=now() where id=$1`,[id,f.name_ar,f.description,f.address,f.phone,f.whatsapp,f.hours,f.website,f.operating,verified]);res.json({ok:true})});
- app.delete('/api/admin/businesses/:id',auth('super_admin','admin'),async(req,res)=>{await pool.query('delete from businesses where id=$1',[parseInt(req.params.id)||0]);res.json({ok:true})});
- app.get('/api/admin/businesses',auth(...STAFF),async(req,res)=>{const r=await pool.query(`select id,name_ar,region_id,state,operating,verified,data_origin from businesses where can_edit_region($1,region_id) order by id desc limit 200`,[req.user.id]);res.json(r.rows)});
- app.patch('/api/admin/regions/:id',auth('super_admin','admin'),async(req,res)=>{const st=req.body&&req.body.status;if(!['confirmed_official','reported_secondary','unverified'].includes(st))return res.status(400).json({error:'bad status'});
-  await pool.query('update regions set status=$1,notes=coalesce($2,notes) where id=$3',[st,req.body.notes?String(req.body.notes).slice(0,300):null,parseInt(req.params.id)||0]);res.json({ok:true})});
- app.post('/api/admin/users',auth('super_admin'),async(req,res)=>{const{email,password,role,region_id}=req.body||{};
-  if(!/^[^@\s]+@[^@\s]+$/.test(String(email))||String(password||'').length<10||!['admin','village_editor','business_owner','moderator'].includes(role))return res.status(400).json({error:'invalid'});
-  const u=await pool.query('insert into users(email,password_hash,role) values($1,$2,$3) returning id',[email,hashPw(password),role]);
-  if(Number.isInteger(region_id))await pool.query('insert into user_regions values($1,$2)',[u.rows[0].id,region_id]);res.status(201).json({id:u.rows[0].id})});
- app.get('/api/admin/audit',auth('super_admin','admin'),async(req,res)=>{res.json((await pool.query('select id,at,table_name,row_id,action from audit_log order by id desc limit 100')).rows)});
- app.get('/api/admin/export.csv',auth('super_admin','admin'),async(req,res)=>{const r=await pool.query(`select r.level,r.name_ar,p.name_ar parent,r.status from regions r left join regions p on p.id=r.parent_id order by r.id`);
-  const q=v=>'"'+String(v??'').replace(/"/g,'""')+'"';res.type('text/csv').send('\ufeff'+'level,name_ar,parent,status\n'+r.rows.map(x=>[x.level,x.name_ar,x.parent,x.status].map(q).join(',')).join('\n'))});
+  await pool.query(`update businesses set name_ar=coalesce($2,name_ar),description=coalesce($3,description),address=coalesce($4,address),phone=coalesce($5,phone),whatsapp=coalesce($6,whatsapp),hours=coalesce($7,hours),website=coalesce($8,website),operating=$9,verified=coalesce($10,verified),updated_at=now() where id=$1`,[id,f.name_ar,f.description,f.address,f.phone,f.whatsapp,f.hours,f.website,f.operating,verified]);
+  await logAct(req,'businesses',id,'update',null);res.json({ok:true})});
+ app.delete('/api/admin/businesses/:id',NEED('biz.delete'),async(req,res)=>{const id=parseInt(req.params.id)||0;
+  await pool.query('delete from businesses where id=$1',[id]);await logAct(req,'businesses',id,'delete',null);res.json({ok:true})});
+ app.get('/api/admin/businesses',NEED('biz.view'),async(req,res)=>{const r=await pool.query(`select id,name_ar,region_id,state,operating,verified,data_origin from businesses where can_edit_region($1,region_id) order by id desc limit 200`,[req.user.id]);res.json(r.rows)});
+ // geography management
+ const geoPerm=(lvl,act)=>lvl==='city'?'geo.'+act+'_city':(lvl==='village'?'geo.'+act+'_village':'geo.manage_districts');
+ const LEVELS=['city','district','shiyakha','local_unit','village','izba'];
+ app.post('/api/admin/regions',NEED(null),async(req,res)=>{const{parent_id,level,name_ar,status,lat,lon,notes}=req.body||{};
+  if(!LEVELS.includes(level)||typeof name_ar!=='string'||!name_ar.trim()||name_ar.length>120||!Number.isInteger(parent_id))return res.status(400).json({error:'invalid'});
+  if(!hasP(req,geoPerm(level,'add')))return res.status(403).json({error:'forbidden'});
+  const p=await pool.query('select id,level from regions where id=$1',[parent_id]);if(!p.rows[0])return res.status(400).json({error:'unknown parent'});
+  const st=['confirmed_official','reported_secondary','unverified'].includes(status)?status:'unverified';
+  try{const r=await pool.query('insert into regions(parent_id,level,name_ar,name_norm,status,lat,lon,notes) values($1,$2,$3,ar_norm($3),$4,$5,$6,$7) returning id,level,name_ar,status',
+   [parent_id,level,name_ar.trim(),st,lat==null||isNaN(+lat)?null:+lat,lon==null||isNaN(+lon)?null:+lon,notes?String(notes).slice(0,300):null]);
+   await logAct(req,'regions',r.rows[0].id,'create',{name_ar,level});res.status(201).json(r.rows[0])}catch(e){if(e.code==='23505')return res.status(409).json({error:'duplicate name in this area'});throw e}});
+ app.patch('/api/admin/regions/:id',NEED(null),async(req,res)=>{const id=parseInt(req.params.id)||0;
+  const cur=await pool.query('select id,level from regions where id=$1',[id]);if(!cur.rows[0])return res.status(404).json({error:'not found'});
+  if(!hasP(req,geoPerm(cur.rows[0].level,'edit')))return res.status(403).json({error:'forbidden'});
+  const st=req.body&&req.body.status;if(st&&!['confirmed_official','reported_secondary','unverified'].includes(st))return res.status(400).json({error:'bad status'});
+  const nm=req.body&&req.body.name_ar;if(nm!=null&&(typeof nm!=='string'||!nm.trim()||nm.length>120))return res.status(400).json({error:'bad name'});
+  try{await pool.query('update regions set status=coalesce($2,status),notes=coalesce($3,notes),name_ar=coalesce($4,name_ar),name_norm=coalesce(ar_norm($4),name_norm),lat=coalesce($5,lat),lon=coalesce($6,lon) where id=$1',
+   [id,st||null,req.body.notes?String(req.body.notes).slice(0,300):null,nm?nm.trim():null,req.body.lat==null||isNaN(+req.body.lat)?null:+req.body.lat,req.body.lon==null||isNaN(+req.body.lon)?null:+req.body.lon])}catch(e){if(e.code==='23505')return res.status(409).json({error:'duplicate name in this area'});throw e}
+  await logAct(req,'regions',id,'update',{status:st,name_ar:nm});res.json({ok:true})});
+ app.delete('/api/admin/regions/:id',NEED(null),async(req,res)=>{const id=parseInt(req.params.id)||0;
+  const cur=await pool.query('select id,level,name_ar from regions where id=$1',[id]);if(!cur.rows[0])return res.status(404).json({error:'not found'});
+  if(!hasP(req,geoPerm(cur.rows[0].level,'delete')))return res.status(403).json({error:'forbidden'});
+  const kids=await pool.query('select count(*) c from regions where parent_id=$1',[id]);
+  const biz=await pool.query('select count(*) c from businesses where region_id=$1',[id]);
+  if(+kids.rows[0].c||+biz.rows[0].c)return res.status(409).json({error:'has children or businesses',children:+kids.rows[0].c,businesses:+biz.rows[0].c});
+  await pool.query('delete from regions where id=$1',[id]);await logAct(req,'regions',id,'delete',{name_ar:cur.rows[0].name_ar});res.json({ok:true})});
+ // stats
+ app.get('/api/admin/stats',NEED('reports.stats'),async(req,res)=>{const g=async q=>(await pool.query(q)).rows;
+  const[rl,bs,us,pend]=await Promise.all([g('select level,count(*) c from regions group by level'),g('select state,count(*) c from businesses group by state'),g("select status,count(*) c from users group by status"),g("select count(*) c from businesses where state='pending'")]);
+  res.json({regions:rl,businesses:bs,users:us,pending:+pend[0].c})});
+ // CSV import/export (geo.import_export / reports.export)
+ app.post('/api/admin/import/regions',NEED('geo.import_export'),async(req,res)=>{const csv=String((req.body||{}).csv||'');if(!csv.trim())return res.status(400).json({error:'empty'});
+  const out={inserted:0,skipped:0,errors:[]};
+  for(const[line,i]of csv.split(/\r?\n/).map((l,i)=>[l,i+1])){if(!line.trim()||i===1&&/parent_id/i.test(line))continue;
+   const c=line.split(',').map(x=>x.trim());const[pid,lvl,nm,st]=[parseInt(c[0]),c[1],c[2],c[3]];
+   if(!Number.isInteger(pid)||!LEVELS.includes(lvl)||!nm){out.errors.push({line:i,error:'bad row'});continue}
+   try{await pool.query('insert into regions(parent_id,level,name_ar,name_norm,status,notes) values($1,$2,$3,ar_norm($3),$4,$5)',[pid,lvl,nm.slice(0,120),['confirmed_official','reported_secondary','unverified'].includes(st)?st:'unverified',(c[4]||'').slice(0,300)||null]);out.inserted++}
+   catch(e){if(e.code==='23505')out.skipped++;else if(e.code==='23503')out.errors.push({line:i,error:'unknown parent'});else throw e}}
+  await logAct(req,'regions',null,'import',out);res.json(out)});
+ app.get('/api/admin/export-businesses.csv',NEED('reports.export'),async(req,res)=>{const r=await pool.query(`select b.id,rg.name_ar region,c.name_ar category,b.name_ar,b.address,b.phone,b.state,b.verified,b.data_origin from businesses b join regions rg on rg.id=b.region_id left join categories c on c.id=b.category_id order by b.id`);
+  const q=v=>'"'+String(v??'').replace(/"/g,'""')+'"';res.type('text/csv').send('\ufeff'+'id,region,category,name_ar,address,phone,state,verified,data_origin\n'+r.rows.map(x=>[x.id,x.region,x.category,x.name_ar,x.address,x.phone,x.state,x.verified,x.data_origin].map(q).join(',')).join('\n'))});
+ app.get('/api/admin/export.csv',NEED('reports.export'),async(req,res)=>{const r=await pool.query(`select r.id,r.level,r.name_ar,p.name_ar parent,r.status from regions r left join regions p on p.id=r.parent_id order by r.id`);
+  const q=v=>'"'+String(v??'').replace(/"/g,'""')+'"';res.type('text/csv').send('\ufeff'+'id,level,name_ar,parent,status\n'+r.rows.map(x=>[x.id,x.level,x.name_ar,x.parent,x.status].map(q).join(',')).join('\n'))});
+ // permission catalog for the UI
+ const CATALOG=[['users.view','مشاهدة المستخدمين'],['users.add','إضافة مستخدم'],['users.edit','تعديل المستخدمين'],['users.delete','حذف المستخدمين'],['users.roles','إدارة الأدوار والصلاحيات'],
+  ['geo.view','مشاهدة المناطق'],['geo.add_city','إضافة مدينة'],['geo.edit_city','تعديل مدينة'],['geo.delete_city','حذف مدينة'],['geo.add_village','إضافة قرية'],['geo.edit_village','تعديل قرية'],['geo.delete_village','حذف قرية'],['geo.manage_districts','إدارة الأحياء والعزب والتوابع'],['geo.import_export','استيراد وتصدير البيانات الجغرافية'],
+  ['biz.view','مشاهدة الأنشطة'],['biz.add','إضافة نشاط'],['biz.edit','تعديل نشاط'],['biz.delete','حذف نشاط'],['biz.approve','اعتماد الأنشطة'],['biz.reject','رفض الأنشطة'],['biz.review','مراجعة الأنشطة المعلقة'],
+  ['content.categories','إدارة التصنيفات'],['content.images','إدارة الصور'],['content.business_data','إدارة بيانات الأنشطة'],['content.pages','إدارة الصفحات والمحتوى'],
+  ['reports.audit','مشاهدة سجل التدقيق'],['reports.export','تصدير التقارير'],['reports.stats','مشاهدة إحصائيات النظام'],
+  ['system.settings','إدارة الإعدادات'],['system.backups','إدارة النسخ الاحتياطية'],['system.permissions','إدارة الصلاحيات العامة']];
+ app.get('/api/admin/permissions',NEED(null),async(req,res)=>{res.json(CATALOG.map(([key,label_ar])=>({key,label_ar})))});
+ // roles CRUD
+ app.get('/api/admin/roles',NEED(null),async(req,res)=>{if(!hasP(req,'users.view')&&!hasP(req,'users.roles'))return res.status(403).json({error:'forbidden'});
+  res.json((await pool.query('select id,slug,name_ar,perms,is_system from roles order by id')).rows)});
+ app.post('/api/admin/roles',NEED('users.roles'),async(req,res)=>{const{slug,name_ar,perms}=req.body||{};
+  if(!/^[a-z][a-z0-9_]{1,30}$/.test(String(slug))||typeof name_ar!=='string'||!name_ar.trim()||!Array.isArray(perms))return res.status(400).json({error:'invalid'});
+  const ok=perms.filter(p=>CATALOG.some(c=>c[0]===p));
+  if(!hasP(req,'*')&&ok.some(p=>!req.perms.has(p)))return res.status(403).json({error:'cannot grant above your own permissions'});
+  try{const r=await pool.query('insert into roles(slug,name_ar,perms) values($1,$2,$3) returning id',[slug,name_ar.trim().slice(0,80),ok]);
+   await logAct(req,'roles',r.rows[0].id,'create',{slug});res.status(201).json(r.rows[0])}catch(e){if(e.code==='23505')return res.status(409).json({error:'duplicate slug'});throw e}});
+ app.patch('/api/admin/roles/:id',NEED('users.roles'),async(req,res)=>{const id=parseInt(req.params.id)||0;
+  const cur=await pool.query('select slug from roles where id=$1',[id]);if(!cur.rows[0])return res.status(404).json({error:'not found'});
+  if(cur.rows[0].slug==='super_admin')return res.status(403).json({error:'super_admin role is protected'});
+  const perms=Array.isArray(req.body.perms)?req.body.perms.filter(p=>CATALOG.some(c=>c[0]===p)):null;
+  if(perms&&!hasP(req,'*')&&perms.some(p=>!req.perms.has(p)))return res.status(403).json({error:'cannot grant above your own permissions'});
+  await pool.query('update roles set name_ar=coalesce($2,name_ar),perms=coalesce($3,perms) where id=$1',[id,req.body.name_ar?String(req.body.name_ar).slice(0,80):null,perms]);
+  await logAct(req,'roles',id,'update',{perms});res.json({ok:true})});
+ app.delete('/api/admin/roles/:id',NEED('users.roles'),async(req,res)=>{const id=parseInt(req.params.id)||0;
+  const cur=await pool.query('select slug,is_system from roles where id=$1',[id]);if(!cur.rows[0])return res.status(404).json({error:'not found'});
+  if(cur.rows[0].is_system)return res.status(403).json({error:'system role'});
+  const used=await pool.query('select count(*) c from users where role_id=$1',[id]);if(+used.rows[0].c)return res.status(409).json({error:'role in use'});
+  await pool.query('delete from roles where id=$1',[id]);await logAct(req,'roles',id,'delete',{slug:cur.rows[0].slug});res.json({ok:true})});
+ // admin users management
+ const pubUser=u=>({id:u.id,email:u.email,name:u.name,role:u.role,role_id:u.role_id,status:u.status,must_change_password:u.must_change_password,created_at:u.created_at,last_login:u.last_login,extra_perms:u.extra_perms,denied_perms:u.denied_perms});
+ app.get('/api/admin/users',NEED('users.view'),async(req,res)=>{res.json((await pool.query('select id,email,name,role,role_id,status,must_change_password,created_at,last_login,extra_perms,denied_perms from users order by id')).rows.map(pubUser))});
+ app.post('/api/admin/users',NEED('users.add'),async(req,res)=>{const{email,password,role_id,name,region_id}=req.body||{};
+  if(!/^[^@\s]+@[^@\s]+$/.test(String(email))||String(password||'').length<10)return res.status(400).json({error:'invalid'});
+  let roleEnum='custom';
+  if(Number.isInteger(role_id)){const rr=await pool.query('select slug from roles where id=$1',[role_id]);if(!rr.rows[0])return res.status(400).json({error:'unknown role'});
+   if(rr.rows[0].slug==='super_admin'&&!hasP(req,'*'))return res.status(403).json({error:'only super_admin grants super_admin'});
+   roleEnum={super_admin:'super_admin',admin:'admin',moderator:'moderator'}[rr.rows[0].slug]||'custom'}
+  try{const u=await pool.query("insert into users(email,password_hash,role,role_id,name,status,must_change_password) values($1,$2,$3,$4,$5,'pending',true) returning id",[email,hashPw(String(password)),roleEnum,Number.isInteger(role_id)?role_id:null,name?String(name).slice(0,120):null]);
+   if(Number.isInteger(region_id))await pool.query('insert into user_regions values($1,$2)',[u.rows[0].id,region_id]);
+   await logAct(req,'users',u.rows[0].id,'create',{email,role_id});res.status(201).json({id:u.rows[0].id})}catch(e){if(e.code==='23505')return res.status(409).json({error:'duplicate email'});throw e}});
+ app.patch('/api/admin/users/:id',NEED('users.edit'),async(req,res)=>{const id=parseInt(req.params.id)||0;
+  const t=await loadUser(id);if(!t)return res.status(404).json({error:'not found'});
+  const b=req.body||{};
+  if(id===req.user.id&&(b.status==='suspended'||(b.role_enum&&b.role_enum!=='super_admin'&&t.role==='super_admin')))return res.status(400).json({error:'cannot suspend or demote yourself'});
+  if(t.role==='super_admin'&&(b.status==='suspended'||b.role_enum&&b.role_enum!=='super_admin')){
+   const c=await pool.query("select count(*) c from users where role='super_admin' and status='active'");if(+c.rows[0].c<=1)return res.status(400).json({error:'cannot remove the last active super_admin'})}
+  let newRoleId=b.role_id===undefined?undefined:(b.role_id===null?null:(Number.isInteger(b.role_id)?b.role_id:NaN));
+  if(newRoleId!==undefined&&Number.isNaN(newRoleId))return res.status(400).json({error:'bad role_id'});
+  if(Number.isInteger(newRoleId)){const rr=await pool.query('select slug from roles where id=$1',[newRoleId]);if(!rr.rows[0])return res.status(400).json({error:'unknown role'});
+   if(rr.rows[0].slug==='super_admin'&&!hasP(req,'*'))return res.status(403).json({error:'only super_admin grants super_admin'})}
+  const extra=Array.isArray(b.extra_perms)?b.extra_perms.filter(p=>CATALOG.some(c=>c[0]===p)):null;
+  const denied=Array.isArray(b.denied_perms)?b.denied_perms.filter(p=>CATALOG.some(c=>c[0]===p)):null;
+  if(!hasP(req,'*')&&[...(extra||[])].some(p=>!req.perms.has(p)))return res.status(403).json({error:'cannot grant above your own permissions'});
+  const newEnum=newRoleId===undefined?null:(newRoleId===null?'custom':(await pool.query('select slug from roles where id=$1',[newRoleId])).rows[0].slug);
+  const enumMap={super_admin:'super_admin',admin:'admin',moderator:'moderator'};
+  await pool.query('update users set name=coalesce($2,name),status=coalesce($3,status),role_id=case when $4::int is null and $5 then null else coalesce($4,role_id) end,role=coalesce($6,role),extra_perms=coalesce($7,extra_perms),denied_perms=coalesce($8,denied_perms) where id=$1',
+   [id,b.name?String(b.name).slice(0,120):null,['active','suspended','pending'].includes(b.status)?b.status:null,Number.isInteger(newRoleId)?newRoleId:null,newRoleId===null,newEnum?(enumMap[newEnum]||'custom'):null,extra,denied]);
+  if(Number.isInteger(b.region_id)){await pool.query('insert into user_regions values($1,$2) on conflict do nothing',[id,b.region_id])}
+  await logAct(req,'users',id,'update',{status:b.status,role_id:newRoleId,extra_perms:extra,denied_perms:denied});res.json({ok:true})});
+ app.post('/api/admin/users/:id/reset-password',NEED('users.edit'),async(req,res)=>{const id=parseInt(req.params.id)||0;
+  const t=await loadUser(id);if(!t)return res.status(404).json({error:'not found'});
+  const tmp=(require('crypto').randomBytes(9).toString('base64url'));
+  await pool.query("update users set password_hash=$1,must_change_password=true,status='pending' where id=$2",[hashPw(tmp),id]);
+  await logAct(req,'users',id,'reset_password',null);res.json({temp_password:tmp})});
+ app.delete('/api/admin/users/:id',NEED('users.delete'),async(req,res)=>{const id=parseInt(req.params.id)||0;
+  if((req.body||{}).confirm!=='YES')return res.status(400).json({error:'confirm YES required'});
+  if(id===req.user.id)return res.status(400).json({error:'cannot delete yourself'});
+  const t=await loadUser(id);if(!t)return res.status(404).json({error:'not found'});
+  if(t.role==='super_admin'){const c=await pool.query("select count(*) c from users where role='super_admin' and status='active'");if(+c.rows[0].c<=1)return res.status(400).json({error:'cannot delete the last active super_admin'})}
+  await pool.query('delete from users where id=$1',[id]);await logAct(req,'users',id,'delete',{email:t.email});res.json({ok:true})});
+ // audit (read-only for every role; no endpoint may modify it)
+ app.get('/api/admin/audit',NEED('reports.audit'),async(req,res)=>{const r=await pool.query('select a.id,a.at,a.table_name,a.row_id,a.action,a.result,a.ip,u.email user_email,u.name user_name from audit_log a left join users u on u.id=a.user_id order by a.id desc limit 200');res.json(r.rows)});
  app.use((e,req,res,n)=>{console.error(e.message);res.status(500).json({error:'server error'})});
  return app};
 module.exports.hashPw=hashPw;
