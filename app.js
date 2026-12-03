@@ -247,7 +247,7 @@ module.exports=function make(pool,secret){
   const b=req.body||{};
   if(id===req.user.id&&(b.status==='suspended'||(b.role_enum&&b.role_enum!=='super_admin'&&t.role==='super_admin')))return res.status(400).json({error:'cannot suspend or demote yourself'});
   if(t.role==='super_admin'&&(b.status==='suspended'||b.role_enum&&b.role_enum!=='super_admin')){
-   const c=await pool.query("select count(*) c from users where role='super_admin' and status='active'");if(+c.rows[0].c<=1)return res.status(400).json({error:'cannot remove the last active super_admin'})}
+   const c=await pool.query("select count(*) c from users where role='super_admin' and status='active' and id<>$1",[id]);if(+c.rows[0].c<1)return res.status(400).json({error:'cannot remove the last active super_admin'})}
   let newRoleId=b.role_id===undefined?undefined:(b.role_id===null?null:(Number.isInteger(b.role_id)?b.role_id:NaN));
   if(newRoleId!==undefined&&Number.isNaN(newRoleId))return res.status(400).json({error:'bad role_id'});
   if(Number.isInteger(newRoleId)){const rr=await pool.query('select slug from roles where id=$1',[newRoleId]);if(!rr.rows[0])return res.status(400).json({error:'unknown role'});
@@ -270,7 +270,7 @@ module.exports=function make(pool,secret){
   if((req.body||{}).confirm!=='YES')return res.status(400).json({error:'confirm YES required'});
   if(id===req.user.id)return res.status(400).json({error:'cannot delete yourself'});
   const t=await loadUser(id);if(!t)return res.status(404).json({error:'not found'});
-  if(t.role==='super_admin'){const c=await pool.query("select count(*) c from users where role='super_admin' and status='active'");if(+c.rows[0].c<=1)return res.status(400).json({error:'cannot delete the last active super_admin'})}
+  if(t.role==='super_admin'){const c=await pool.query("select count(*) c from users where role='super_admin' and status='active' and id<>$1",[id]);if(+c.rows[0].c<1)return res.status(400).json({error:'cannot delete the last active super_admin'})}
   await pool.query('delete from users where id=$1',[id]);await logAct(req,'users',id,'delete',{email:t.email});res.json({ok:true})});
  // audit (read-only for every role; no endpoint may modify it)
  app.get('/api/admin/audit',NEED('reports.audit'),async(req,res)=>{const r=await pool.query('select a.id,a.at,a.table_name,a.row_id,a.action,a.result,a.ip,u.email user_email,u.name user_name from audit_log a left join users u on u.id=a.user_id order by a.id desc limit 200');res.json(r.rows)});
