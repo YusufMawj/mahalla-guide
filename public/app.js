@@ -130,7 +130,7 @@ async function usersPage(){setSEO('إدارة المشرفين');const me=await 
  document.querySelectorAll('[data-st]').forEach(s=>s.onchange=async()=>{if(await saveUser(s.dataset.st,{status:s.value}))usersPage()});
  document.querySelectorAll('[data-rst]').forEach(b=>b.onclick=async()=>{if(!confirm('إعادة تعيين كلمة المرور لهذا المشرف؟'))return;const r=await aapi('/admin/users/'+b.dataset.rst+'/reset-password',{method:'POST',body:{}});if(r.s===200)alert('كلمة المرور المؤقتة الجديدة (تظهر مرة واحدة فقط):\n\n'+r.j.temp_password+'\n\nستُطلب منه تغييرها عند أول دخول.');else alert(r.j&&r.j.error?r.j.error:'تعذر ('+r.s+')')});
  document.querySelectorAll('[data-udel]').forEach(b=>b.onclick=async()=>{if(!confirm('تأكيد حذف هذا المشرف نهائياً؟'))return;const r=await aapi('/admin/users/'+b.dataset.udel,{method:'DELETE',body:{confirm:'YES'}});if(r.s!==200)alert(r.j&&r.j.error?r.j.error:'تعذر ('+r.s+')');usersPage()});
- document.querySelectorAll('[data-perms]').forEach(b=>b.onclick=()=>{const u=users.find(x=>x.id===b.dataset.perms);const role=roles.find(r=>r.id===u.role_id)||{perms:[]};
+ document.querySelectorAll('[data-perms]').forEach(b=>b.onclick=()=>{const u=users.find(x=>x.id===+b.dataset.perms);const role=roles.find(r=>r.id===u.role_id)||{perms:[]};
   const base=role.perms.includes('*')?cat.map(c=>c.key):role.perms;
   const eff=[...new Set([...base,...(u.extra_perms||[])])].filter(k=>!(u.denied_perms||[]).includes(k));
   const el=document.getElementById('pu-'+u.id);
@@ -141,7 +141,7 @@ async function usersPage(){setSEO('إدارة المشرفين');const me=await 
   document.getElementById('ps-'+u.id).onclick=async()=>{const now=boxVals(document.getElementById('pb-'+u.id));
    const extra=now.filter(k=>!base.includes(k)),denied=base.filter(k=>!now.includes(k));
    await saveUser(u.id,{extra_perms:extra,denied_perms:denied});usersPage()}});
- document.querySelectorAll('[data-redit]').forEach(b=>b.onclick=()=>{const r=roles.find(x=>x.id===b.dataset.redit);const el=document.getElementById('redit');
+ document.querySelectorAll('[data-redit]').forEach(b=>b.onclick=()=>{const r=roles.find(x=>x.id===+b.dataset.redit);const el=document.getElementById('redit');
   el.innerHTML=`<h3>تعديل صلاحيات: ${esc(r.name_ar)}</h3><div id="rpb"></div><button type="button" class="p" id="rps">حفظ</button>`;
   permBoxes('#rpb',cat,r.perms);
   document.getElementById('rps').onclick=async()=>{const rp=await aapi('/admin/roles/'+r.id,{method:'PATCH',body:{perms:boxVals(document.getElementById('rpb'))}});if(rp.s!==200)alert(rp.j&&rp.j.error?rp.j.error:'تعذر ('+rp.s+')');usersPage()}});
