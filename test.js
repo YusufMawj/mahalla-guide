@@ -1,4 +1,5 @@
 const{Pool}=require('pg'),make=require('./app'),assert=require('assert');
+process.env.SUB_RATE_LIMIT='1000';process.env.CLOUDINARY_CLOUD_NAME='testcloud';process.env.CLOUDINARY_API_KEY='123';process.env.CLOUDINARY_API_SECRET='abc';
 (async()=>{const pool=new Pool({connectionString:process.env.DATABASE_URL});
  const a=await pool.query("insert into users(email,password_hash,role) values('adm@t',$1,'admin') returning id",[make.hashPw('pw-admin')]);
  const e=await pool.query("insert into users(email,password_hash,role) values('ed@t',$1,'village_editor') returning id",[make.hashPw('pw-ed')]);
@@ -122,5 +123,28 @@ const{Pool}=require('pg'),make=require('./app'),assert=require('assert');
  h=await fetch(ob+'/region/999999');ok('region page 404',h.status===404);
  h=await fetch(ob+'/business/'+nb);t=await h.text();ok('business page HTML + JSON-LD',h.status===200&&t.includes('نشاط اختبار 2')&&t.includes('LocalBusiness'));
  h=await fetch(ob+'/sitemap.xml');t=await h.text();ok('sitemap uses /region/ URLs',t.includes('/region/'+at)&&!t.includes('#/r/'));
+ // phase C: media
+ r=await f('/api/submissions',{method:'POST',body:{name_ar:'نشاط صور اختبار',region_id:at}});const mb=r.j.id;
+ r=await f('/api/uploads/sign',{method:'POST',body:{}});ok('sign needs business_id',r.s===400);
+ r=await f('/api/uploads/sign',{method:'POST',body:{business_id:mb}});ok('sign for pending business',r.s===200&&!!r.j.signature&&r.j.folder==='mahalla/biz_'+mb&&r.j.cloud==='testcloud');
+ r=await f('/api/uploads/sign',{method:'POST',body:{business_id:nb}});ok('public sign blocked for published',r.s===403);
+ r=await f('/api/uploads/sign',{method:'POST',headers:H(st),body:{business_id:nb}});ok('admin sign allowed for published',r.s===200);
+ const img=o=>({public_id:'mahalla/biz_'+mb+'/abc123',url:'https://res.cloudinary.com/testcloud/image/upload/v1/mahalla/biz_'+mb+'/abc123.jpg',format:'jpg',bytes:120000,width:800,height:600,...o});
+ r=await f('/api/businesses/'+mb+'/images',{method:'POST',body:img({public_id:'evil/path'})});ok('bad public_id rejected',r.s===400);
+ r=await f('/api/businesses/'+mb+'/images',{method:'POST',body:img({url:'https://evil.example.com/x.jpg'})});ok('bad url rejected',r.s===400);
+ r=await f('/api/businesses/'+mb+'/images',{method:'POST',body:img({format:'gif'})});ok('unsupported format rejected',r.s===400);
+ r=await f('/api/businesses/'+mb+'/images',{method:'POST',body:img({bytes:9e6})});ok('oversize rejected',r.s===400);
+ r=await f('/api/businesses/'+mb+'/images',{method:'POST',body:img()});ok('image1 primary+pending',r.s===201&&r.j.is_primary===true&&r.j.status==='pending');const i1=r.j.id;
+ r=await f('/api/businesses/'+mb+'/images',{method:'POST',body:img({public_id:'mahalla/biz_'+mb+'/def456',url:'https://res.cloudinary.com/testcloud/image/upload/v1/mahalla/biz_'+mb+'/def456.jpg'})});ok('image2 not primary',r.s===201&&r.j.is_primary===false);const i2=r.j.id;
+ let capOk=false;for(let i=0;i<9;i++){const rr=await f('/api/businesses/'+mb+'/images',{method:'POST',body:img({public_id:'mahalla/biz_'+mb+'/x'+i,url:'https://res.cloudinary.com/testcloud/image/upload/v1/mahalla/biz_'+mb+'/x'+i+'.jpg'})});if(rr.s===400){capOk=true;break}}
+ ok('max images cap (10)',capOk);
+ r=await f('/api/admin/businesses/'+mb+'/approve',{method:'POST',headers:H(st)});ok('approve business auto-approves images',r.s===200);
+ r=await f('/api/businesses/'+mb);ok('gallery shows 10 after approval',r.s===200&&r.j.images&&r.j.images.length===10);
+ r=await f('/api/admin/media?status=approved',{headers:H(st)});ok('admin media list',r.s===200&&r.j.length>=10);
+ r=await f('/api/admin/media/'+i2+'/primary',{method:'POST',headers:H(st)});ok('set primary',r.s===200);
+ r=await f('/api/businesses/'+mb);ok('primary first in gallery',r.j.images[0].id===i2);
+ r=await f('/api/admin/media/'+i1,{method:'PATCH',headers:H(st),body:{status:'rejected'}});ok('reject image',r.s===200);
+ r=await f('/api/businesses/'+mb);ok('rejected hidden from gallery',r.j.images.length===9&&!r.j.images.some(x=>x.id===i1));
+ r=await f('/api/admin/media/'+i1,{method:'DELETE',headers:H(st)});ok('delete image',r.s===200);
  outer.close();
  await pool.query('delete from businesses');app.close();await pool.end();console.log('done',n);process.exit(process.exitCode||0)})().catch(e=>{console.error(e);process.exit(1)});

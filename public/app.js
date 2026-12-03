@@ -1,3 +1,4 @@
+const cldT=(u,t)=>u.replace('/upload/','/upload/'+t+'/');
 const $=s=>document.querySelector(s),app=$('#app');
 const ST={confirmed_official:'موثق من مصدر رسمي',reported_secondary:'وارد من مصدر ثانوي (قيد التحقق)',unverified:'غير موثق'};
 const LV={local_unit:'وحدة محلية',village:'قرية',city:'مدينة',markaz:'مركز',district:'حي',shiyakha:'شياخة',izba:'عزبة'};
@@ -39,9 +40,53 @@ async function search(q){setSEO('بحث: '+q);const r=await api('/search?q='+enc
 async function add(){setSEO('أضف نشاطك');const vs=await api('/regions?level=village'),us=await api('/regions?level=local_unit'),cats=await api('/categories');
  const pre=new URLSearchParams((location.hash.split('?')[1]||'')).get('region')||'';
  app.innerHTML=`<h2>أضف نشاطك التجاري</h2><p class="note">يُراجع طلبك من الإدارة قبل النشر، ولا يظهر مباشرة.</p>
- <form id="af"><input name="name_ar" placeholder="اسم النشاط" required maxlength="120"><select name="region_id" required><option value="">اختر القرية أو الوحدة</option>${[...us,...vs].map(v=>`<option value="${v.id}" ${String(v.id)===pre?'selected':''}>${esc(v.name_ar)}</option>`).join('')}</select><select name="category_id"><option value="">القسم</option>${cats.map(c=>`<option value="${c.id}">${esc(c.name_ar)}</option>`).join('')}</select><input name="address" placeholder="العنوان"><textarea name="description" placeholder="وصف مختصر" maxlength="1000"></textarea><input name="phone" placeholder="رقم الهاتف" inputmode="tel"><button class="p">إرسال للمراجعة</button><p id="msg"></p></form>`;
+ <form id="af"><input name="name_ar" placeholder="اسم النشاط" required maxlength="120"><select name="region_id" required><option value="">اختر القرية أو الوحدة</option>${[...us,...vs].map(v=>`<option value="${v.id}" ${String(v.id)===pre?'selected':''}>${esc(v.name_ar)}</option>`).join('')}</select><select name="category_id"><option value="">القسم</option>${cats.map(c=>`<option value="${c.id}">${esc(c.name_ar)}</option>`).join('')}</select><input name="address" placeholder="العنوان"><textarea name="description" placeholder="وصف مختصر" maxlength="1000"></textarea><input name="phone" placeholder="رقم الهاتف" inputmode="tel">
+ <h3>صور النشاط <small class="note">(اختياري، حتى 10 صور، كل صورة حتى 5MB)</small></h3>
+ <div id="dz" class="dz">اسحب الصور هنا أو</div>
+ <input type="file" id="pf" accept=".jpg,.jpeg,.png,image/jpeg,image/png,image/webp" multiple hidden>
+ <input type="file" id="pc" accept="image/*" capture="environment" hidden>
+ <p><button type="button" class="btn" id="pfb">إضافة صور النشاط</button> <button type="button" class="btn" id="pcb">فتح الكاميرا</button> <span class="note" id="pcn">0 صورة</span></p>
+ <div id="pg" class="pg"></div><p id="pmsg" class="note"></p>
+ <button class="p">إرسال للمراجعة</button><p id="msg"></p></form>`;
+ let PH=[];
+ const OKT=['image/jpeg','image/png','image/webp'],MAXB=5*1048576,MAXN=10;
+ const rnd=()=>{$('#pcn').textContent=PH.length+' صورة';
+  $('#pg').innerHTML=PH.map((f,i)=>`<div class="pitem${f.err?' perr':''}"><img src="${f.url}" alt=""><div class="pctl"><button type="button" data-pr="${i}" title="رئيسية">${f.primary?'★':'☆'}</button><button type="button" data-up="${i}" ${i?'':'disabled'}>↑</button><button type="button" data-dn="${i}" ${i<PH.length-1?'':'disabled'}>↓</button><button type="button" data-rm="${i}">✕</button></div>${f.primary?'<span class="pprim">رئيسية</span>':''}${f.err?`<span class="perrtxt">${esc(f.err)}</span>`:''}</div>`).join('');
+  document.querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>{URL.revokeObjectURL(PH[+b.dataset.rm].url);PH.splice(+b.dataset.rm,1);if(!PH.some(x=>x.primary)&&PH[0])PH[0].primary=true;rnd()});
+  document.querySelectorAll('[data-pr]').forEach(b=>b.onclick=()=>{PH.forEach((x,j)=>x.primary=j===+b.dataset.pr);rnd()});
+  document.querySelectorAll('[data-up]').forEach(b=>b.onclick=()=>{const i=+b.dataset.up;[PH[i-1],PH[i]]=[PH[i],PH[i-1]];rnd()});
+  document.querySelectorAll('[data-dn]').forEach(b=>b.onclick=()=>{const i=+b.dataset.dn;[PH[i+1],PH[i]]=[PH[i],PH[i+1]];rnd()})};
+ const addF=fs=>{for(const f of fs){if(PH.length>=MAXN){$('#pmsg').textContent='الحد الأقصى 10 صور';break}
+   if(!OKT.includes(f.type)){$('#pmsg').textContent='صيغة غير مدعومة: '+(f.name||'');continue}
+   if(f.size>MAXB){$('#pmsg').textContent='صورة أكبر من 5MB: '+(f.name||'');continue}
+   PH.push({file:f,url:URL.createObjectURL(f),primary:PH.length===0})}rnd()};
+ $('#pfb').onclick=()=>$('#pf').click();$('#pcb').onclick=()=>$('#pc').click();
+ $('#pf').onchange=e=>{addF(e.target.files);e.target.value=''};$('#pc').onchange=e=>{addF(e.target.files);e.target.value=''};
+ const dz=$('#dz');dz.onclick=()=>$('#pf').click();
+ dz.ondragover=e=>{e.preventDefault();dz.classList.add('over')};dz.ondragleave=()=>dz.classList.remove('over');
+ dz.ondrop=e=>{e.preventDefault();dz.classList.remove('over');addF(e.dataTransfer.files)};
+ const upOne=(f,sg,onp)=>new Promise((res,rej)=>{const fd=new FormData();fd.append('file',f.file);fd.append('api_key',sg.key);fd.append('timestamp',sg.timestamp);fd.append('signature',sg.signature);fd.append('folder',sg.folder);
+  const x=new XMLHttpRequest();x.open('POST','https://api.cloudinary.com/v1_1/'+sg.cloud+'/image/upload');
+  x.upload.onprogress=e=>{if(e.lengthComputable)onp(e.loaded/e.total)};
+  x.onload=()=>{try{const j=JSON.parse(x.responseText);x.status<300?res(j):rej(j.error&&j.error.message||'رفض الخادم')}catch(e){rej('استجابة غير صالحة')}};
+  x.onerror=()=>rej('انقطع الاتصال');x.ontimeout=()=>rej('انتهت المهلة');x.timeout=6e4;x.send(fd)});
+ const uploadAll=async bid=>{const items=[...PH].sort((a,b)=>(b.primary?1:0)-(a.primary?1:0));let okc=0;
+  for(const f of items){f.err=null;
+   try{const sgr=await fetch('/api/uploads/sign',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({business_id:bid})});
+    const sg=await sgr.json();if(!sgr.ok)throw sg.error||'تعذر التوقيع';
+    const j=await upOne(f,sg,p=>{f.pct=Math.round(p*100)});
+    const rg=await fetch('/api/businesses/'+bid+'/images',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({public_id:j.public_id,url:j.secure_url,bytes:j.bytes,format:j.format,width:j.width,height:j.height,alt_text:($('#af').name_ar.value||'')})});
+    if(!rg.ok)throw (await rg.json()).error||'تعذر التسجيل';okc++}
+   catch(e){f.err=String(e)}}
+  rnd();return okc};
  $('#af').onsubmit=async e=>{e.preventDefault();const f=Object.fromEntries(new FormData(e.target));f.region_id=+f.region_id;f.category_id=f.category_id?+f.category_id:undefined;
-  const r=await fetch('/api/submissions',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(f)});$('#msg').textContent=r.ok?'تم الإرسال، سيظهر بعد موافقة الإدارة.':'تعذر الإرسال، راجع البيانات.'}}
+  const r=await fetch('/api/submissions',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(f)});
+  if(!r.ok){$('#msg').textContent='تعذر الإرسال، راجع البيانات.';return}
+  const bid=(await r.json()).id;
+  if(PH.length){$('#msg').textContent='تم تسجيل النشاط، جاري رفع الصور…';const okc=await uploadAll(bid);const bad=PH.filter(x=>x.err);
+   $('#msg').textContent=bad.length?`أُرسل النشاط. رُفعت ${okc} صورة وفشلت ${bad.length} — يمكنك إعادة المحاولة.`:'تم الإرسال مع '+okc+' صورة، سيظهر بعد موافقة الإدارة.';
+   if(bad.length){const rb=document.createElement('button');rb.className='btn';rb.textContent='إعادة رفع الفاشلة';rb.onclick=async()=>{rb.disabled=true;await uploadAll(bid);rb.disabled=false;$('#msg').textContent=PH.some(x=>x.err)?'ما زالت بعض الصور فاشلة':'اكتمل رفع الصور'};$('#msg').after(rb)}}
+  else $('#msg').textContent='تم الإرسال، سيظهر بعد موافقة الإدارة.'}}
 function about(){setSEO('عن الدليل');app.innerHTML=`<h2>عن الدليل</h2><p>دليل رقمي لمدينة ومركز المحلة الكبرى. نسجّل مصدر كل قرية وتاريخ التحقق منها، ونفصل بين البيانات الموثقة والمنقولة والتي تنتظر المراجعة. لا نعرض تقييمات أو أنشطة وهمية.</p>`}
 
 async function bizPage(id){const b=await api('/businesses/'+id);if(b.error){app.innerHTML='<div class="empty">النشاط غير موجود أو لم يُنشر بعد</div>';return}
@@ -51,6 +96,23 @@ async function bizPage(id){const b=await api('/businesses/'+id);if(b.error){app.
  <p>${esc(b.description||'')}</p><p>${esc(b.address||'')}</p><p>${b.hours?'ساعات العمل: '+esc(b.hours):''}</p>
  <p>${b.phone?`<a class="btn" href="tel:${esc(b.phone)}">اتصال</a> `:''}${b.whatsapp?`<a class="btn" href="https://wa.me/${esc(String(b.whatsapp).replace(/\D/g,''))}" rel="noopener">واتساب</a> `:''}${b.lat!=null?`<a class="btn" href="https://www.openstreetmap.org/?mlat=${+b.lat}&mlon=${+b.lon}#map=17/${+b.lat}/${+b.lon}" rel="noopener" target="_blank">الاتجاهات</a>`:''}</p>
  <p class="note">آخر تحديث: ${esc(String(b.updated_at).slice(0,10))} · مصدر البيانات: ${esc(b.data_origin)}</p>`;
+ const IM=(b.images||[]);
+ if(IM.length){const pr=IM[0];
+  app.insertAdjacentHTML('afterbegin',`<div class="gl"><img id="gmain" src="${cldT(pr.url,'w_1200,c_limit,f_auto')}" ${pr.width?`width="${pr.width}" height="${pr.height}"`:''} alt="${esc(pr.alt_text||b.name_ar)}" style="cursor:zoom-in">
+  ${IM.length>1?`<div class="gth">${IM.map((im,i)=>`<img src="${cldT(im.url,'w_200,h_200,c_fill,f_auto')}" data-gi="${i}" loading="lazy" alt="${esc(im.alt_text||b.name_ar+' '+(i+1))}">`).join('')}</div>`:''}</div>`);
+  let gi=0;const show=i=>{gi=(i+IM.length)%IM.length;const im=IM[gi];$('#gmain').src=cldT(im.url,'w_1200,c_limit,f_auto');$('#gmain').alt=im.alt_text||b.name_ar};
+  document.querySelectorAll('[data-gi]').forEach(t=>t.onclick=()=>show(+t.dataset.gi));
+  const lb=document.createElement('div');lb.className='lb';lb.hidden=true;lb.innerHTML=`<button class="lbx">✕</button><button class="lbp">›</button><img alt=""><button class="lbn">‹</button>`;
+  document.body.appendChild(lb);const lbImg=lb.querySelector('img');
+  const open=i=>{gi=i;lbImg.src=cldT(IM[gi].url,'w_1600,c_limit,f_auto');lb.hidden=false};
+  lb.querySelector('.lbx').onclick=()=>lb.hidden=true;
+  lb.querySelector('.lbp').onclick=()=>{gi=(gi+1)%IM.length;lbImg.src=cldT(IM[gi].url,'w_1600,c_limit,f_auto')};
+  lb.querySelector('.lbn').onclick=()=>{gi=(gi-1+IM.length)%IM.length;lbImg.src=cldT(IM[gi].url,'w_1600,c_limit,f_auto')};
+  lb.onclick=e=>{if(e.target===lb)lb.hidden=true};
+  let tx=0;lb.ontouchstart=e=>tx=e.touches[0].clientX;
+  lb.ontouchend=e=>{const d=e.changedTouches[0].clientX-tx;if(Math.abs(d)>50)(d<0?lb.querySelector('.lbp'):lb.querySelector('.lbn')).click()};
+  $('#gmain').onclick=()=>open(gi)}
+ else app.insertAdjacentHTML('afterbegin','<div class="glempty">🏪 لا توجد صور لهذا النشاط بعد</div>');
  const sc=document.createElement('script');sc.type='application/ld+json';sc.textContent=JSON.stringify(ld);document.head.appendChild(sc)}
 async function cat(id){const cs=await api('/categories'),c=cs.find(x=>x.id===id);setSEO(c?c.name_ar:'قسم');const bs=await api('/businesses?category='+id);
  app.innerHTML=`<h2>${esc(c?c.name_ar:'')}</h2>${bs.length?`<div class="grid">${bs.map(bizCard).join('')}</div>`:'<div class="empty">لا توجد أنشطة منشورة في هذا القسم بعد.</div>'}`}
@@ -86,11 +148,11 @@ async function admin(){setSEO('لوحة الإدارة');
  const ex=$('#exp');if(ex)ex.onclick=async ev=>{ev.preventDefault();const r=await fetch('/api/admin/export.csv',{headers:{authorization:'Bearer '+tok()}});const u=URL.createObjectURL(await r.blob());const a=document.createElement('a');a.href=u;a.download='geo.csv';a.click()}}
 async function audit(){const r=await aapi('/admin/audit');app.innerHTML=`<h2>سجل التدقيق</h2><div class="grid">${(r.j||[]).map(x=>`<div class="card">${esc(x.action)} · ${esc(x.table_name)} ${x.row_id?'#'+x.row_id:''}<br><span class="note">${esc(x.user_name||x.user_email||'نظام')} · ${esc(String(x.at).slice(0,19).replace('T',' '))}${x.ip?' · '+esc(x.ip):''}${x.result&&x.result!=='ok'?' · '+esc(x.result):''}</span></div>`).join('')||'<div class="empty">لا يوجد</div>'}</div>`}
 function route(){const h=location.hash.slice(1)||'/';const[p]=h.split('?');const m=p.split('/');
- if(p==='/')home();else if(m[1]==='villages')villages();else if(m[1]==='r')region(+m[2]);else if(m[1]==='search')search(decodeURIComponent(m[2]||''));else if(m[1]==='add')add();else if(m[1]==='about')about();else if(m[1]==='b')bizPage(+m[2]);else if(m[1]==='cat')cat(+m[2]);else if(m[1]==='map')mapPage();else if(m[1]==='admin'&&m[2]==='audit')audit();else if(m[1]==='admin'&&m[2]==='geo')geoPage();else if(m[1]==='admin'&&m[2]==='review')reviewPage();else if(m[1]==='admin'&&m[2]==='users')usersPage();else if(m[1]==='admin')admin();else home()}
+ if(p==='/')home();else if(m[1]==='villages')villages();else if(m[1]==='r')region(+m[2]);else if(m[1]==='search')search(decodeURIComponent(m[2]||''));else if(m[1]==='add')add();else if(m[1]==='about')about();else if(m[1]==='b')bizPage(+m[2]);else if(m[1]==='cat')cat(+m[2]);else if(m[1]==='map')mapPage();else if(m[1]==='admin'&&m[2]==='audit')audit();else if(m[1]==='admin'&&m[2]==='geo')geoPage();else if(m[1]==='admin'&&m[2]==='review')reviewPage();else if(m[1]==='admin'&&m[2]==='media')mediaPage();else if(m[1]==='admin'&&m[2]==='users')usersPage();else if(m[1]==='admin')admin();else home()}
 addEventListener('hashchange',route);route();
 let sgT;document.addEventListener('input',e=>{if(e.target.id!=='q')return;clearTimeout(sgT);const q=e.target.value.trim();if(q.length<2)return;sgT=setTimeout(async()=>{try{const s=await api('/search/suggest?q='+encodeURIComponent(q));$('#sugg').innerHTML=s.map(x=>`<option value="${esc(x.name_ar)}">`).join('')}catch{}},250)});
 
-function adminNav(){const P=window._P||(x=>false);return `<p class="adminnav">${P('geo.view')?'<a class="btn" href="#/admin/geo">المناطق والقرى</a> <a class="btn" href="#/admin/review">مراجعة البيانات الجغرافية</a>':''} ${P('users.view')?'<a class="btn" href="#/admin/users">المشرفون والصلاحيات</a>':''} ${P('reports.audit')?'<a class="btn" href="#/admin/audit">سجل التدقيق</a>':''}</p>`}
+function adminNav(){const P=window._P||(x=>false);return `<p class="adminnav">${P('geo.view')?'<a class="btn" href="#/admin/geo">المناطق والقرى</a> <a class="btn" href="#/admin/review">مراجعة البيانات الجغرافية</a>':''} ${P('media.view')?'<a class="btn" href="#/admin/media">إدارة الصور</a>':''} ${P('users.view')?'<a class="btn" href="#/admin/users">المشرفون والصلاحيات</a>':''} ${P('reports.audit')?'<a class="btn" href="#/admin/audit">سجل التدقيق</a>':''}</p>`}
 
 function permBoxes(sel,cat,checked){const el=document.querySelector(sel);el.innerHTML=cat.map(c=>`<label style="display:inline-block;min-width:45%;font-size:13px"><input type="checkbox" value="${c.key}" ${checked&&checked.includes(c.key)?'checked':''}> ${esc(c.label_ar)}</label>`).join('');return el}
 const boxVals=el=>[...el.querySelectorAll('input[type=checkbox]:checked')].map(i=>i.value);
@@ -178,3 +240,22 @@ async function reviewPage(){setSEO('مراجعة البيانات الجغراف
   if(!confirm(`دمج "${pv.j.source}" في "${pv.j.target}"؟ سينتقل: ${pv.j.children} تابع و ${pv.j.businesses} نشاط. لا يمكن التراجع عن الحذف.`))return;
   const rr=await aapi('/admin/regions/merge',{method:'POST',body:{source_id:src,target_id:t,confirm:'YES'}});
   alert(rr.s===200?'تم الدمج':'تعذر الدمج ('+rr.s+')');if(rr.s===200)reviewPage()})}
+
+async function mediaPage(){setSEO('إدارة صور الأنشطة');const me=await aapi('/admin/me');if(me.s!==200)return admin();window._P=pp=>me.j.perms.includes('*')||me.j.perms.includes(pp);const P=window._P;
+ if(!P('media.view')){app.innerHTML='<h2>لا صلاحية</h2>';return}
+ const stf=(location.hash.split('st=')[1]||'').split('&')[0]||'pending';
+ const r=await aapi('/admin/media'+(stf?'?status='+stf:''));if(r.s!==200){app.innerHTML='<h2>تعذر التحميل</h2>';return}
+ const MST={pending:'قيد المراجعة',approved:'معتمدة',rejected:'مرفوضة'};
+ const card=i=>`<div class="card mitem"><img src="${cldT(i.url,'w_300,h_200,c_fill,f_auto')}" loading="lazy" alt="${esc(i.alt_text||'')}">
+ <b>${esc(i.business_name)}</b> ${i.is_primary?'<span class="badge">رئيسية</span>':''} <span class="badge">${MST[i.status]||i.status}</span><br>
+ <span class="note">#${i.id} · ${esc(String(i.created_at).slice(0,10))} · ${esc(i.uploader_email||i.uploader_label||'')} ${i.bytes?'· '+Math.round(i.bytes/1024)+'KB':''}</span><br>
+ ${P('media.review')&&i.status!=='approved'?`<button class="p" data-ap="${i.id}">اعتماد</button> `:''}${P('media.review')&&i.status!=='rejected'?`<button data-rj="${i.id}">رفض</button> `:''}${P('media.edit')&&!i.is_primary?`<button data-mp="${i.id}">★ رئيسية</button> `:''}${P('media.delete')?`<button data-md="${i.id}">حذف</button>`:''}</div>`;
+ app.innerHTML=`<h2>إدارة صور الأنشطة</h2>${adminNav()}
+ <p>${['pending','approved','rejected',''].map(s=>`<a class="btn" href="#/admin/media${s?'?st='+s:''}">${s?MST[s]:'الكل'}</a>`).join(' ')}</p>
+ <p class="note">${r.j.length} صورة</p>
+ <div class="grid">${r.j.map(card).join('')||'<div class="empty">لا صور هنا</div>'}</div><p id="mmsg" class="note"></p>`;
+ const act=async(id,fn)=>{const rr=await fn();if(rr.s===200||rr.s===204)mediaPage();else $('#mmsg').textContent='تعذر ('+rr.s+')'};
+ document.querySelectorAll('[data-ap]').forEach(b=>b.onclick=()=>act(b.dataset.ap,id=>aapi('/admin/media/'+id,{method:'PATCH',body:{status:'approved'}})));
+ document.querySelectorAll('[data-rj]').forEach(b=>b.onclick=()=>act(b.dataset.rj,id=>aapi('/admin/media/'+id,{method:'PATCH',body:{status:'rejected'}})));
+ document.querySelectorAll('[data-mp]').forEach(b=>b.onclick=()=>act(b.dataset.mp,id=>aapi('/admin/media/'+id+'/primary',{method:'POST',body:{}})));
+ document.querySelectorAll('[data-md]').forEach(b=>b.onclick=()=>{if(confirm('حذف الصورة نهائيًا من المعرض ومن التخزين؟'))act(b.dataset.md,id=>aapi('/admin/media/'+id,{method:'DELETE'}))})}

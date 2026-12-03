@@ -8,7 +8,7 @@ module.exports=function make(pool,secret){
  const verify=t=>{try{const[b,m]=t.split('.');const e=crypto.createHmac('sha256',secret).update(b).digest('base64url');if(m.length!==e.length||!crypto.timingSafeEqual(Buffer.from(m),Buffer.from(e)))return null;const p=JSON.parse(Buffer.from(b,'base64url'));return p.exp>Date.now()?p:null}catch{return null}};
  const auth=(...roles)=>(req,res,next)=>{const p=verify((req.headers.authorization||'').replace('Bearer ',''));if(!p)return res.status(401).json({error:'unauthorized'});if(roles.length&&!roles.includes(p.role))return res.status(403).json({error:'forbidden'});req.user=p;next()};
  const loginLimit=rateLimit({windowMs:60e3,limit:+(process.env.LOGIN_RATE_LIMIT||5),standardHeaders:true,legacyHeaders:false});
- const subLimit=rateLimit({windowMs:60e3,limit:10});
+ const subLimit=rateLimit({windowMs:60e3,limit:+(process.env.SUB_RATE_LIMIT||10)});
  // public: geography
  app.get('/api/regions',async(req,res)=>{const{parent,level}=req.query;
   const r=await pool.query(`select id,parent_id,level,name_ar,status from regions where ($1::int is null or parent_id=$1) and ($2::text is null or level::text=$2) order by id`,[parent||null,level||null]);res.json(r.rows)});
@@ -59,6 +59,13 @@ module.exports=function make(pool,secret){
  const hasP=(req,p)=>req.perms.has('*')||req.perms.has(p);
  const hasAny=(req,...ks)=>req.perms.has('*')||ks.some(k=>req.perms.has(k));
  const STATUSES=['confirmed_official','reported_secondary','unverified','under_review','rejected','needs_correction'];
+ const CLD={cloud:process.env.CLOUDINARY_CLOUD_NAME||'',key:process.env.CLOUDINARY_API_KEY||'',secret:process.env.CLOUDINARY_API_SECRET||''};
+ const MAX_IMGS=+(process.env.MAX_IMAGES||10),MAX_IMG_MB=+(process.env.MAX_IMAGE_MB||5);
+ const IMG_FMTS=['jpg','jpeg','png','webp'];
+ const cloudOk=()=>CLD.cloud&&CLD.key&&CLD.secret;
+ const cldSign=o=>{const s=Object.keys(o).sort().map(k=>k+'='+o[k]).join('&');return crypto.createHash('sha1').update(s+CLD.secret).digest('hex')};
+ const optUser=async req=>{const pl=verify((req.headers.authorization||'').replace('Bearer ',''));if(!pl)return null;const u=await loadUser(pl.id);if(!u||u.status==='suspended')return null;const perms=await effPerms(u);return{u,perms}};
+ const canMedia=(pu,p)=>pu&&(pu.perms.has('*')||pu.perms.has(p));
  const logAct=async(req,table,rowId,action,details,result)=>{await pool.query('insert into audit_log(user_id,table_name,row_id,action,new,ip,result) values($1,$2,$3,$4,$5,$6,$7)',[req.user?req.user.id:null,table,rowId||null,action,details?JSON.stringify(details):null,req.ip||null,result||'ok']).catch(()=>{})};
  // moderation: scoped by region for non-staff roles
  app.get('/api/admin/pending',NEED('biz.review'),async(req,res)=>{
@@ -69,6 +76,7 @@ module.exports=function make(pool,secret){
   const b=await pool.query('select region_id from businesses where id=$1',[parseInt(req.params.id)||0]);if(!b.rows[0])return res.status(404).json({error:'not found'});
   const ok=await pool.query('select can_edit_region($1,$2) ok',[req.user.id,b.rows[0].region_id]);if(!ok.rows[0].ok)return res.status(403).json({error:'outside your region'});
   await pool.query(`update businesses set state=$1,updated_at=now() where id=$2`,[st,req.params.id]);
+  if(st==='published')await pool.query("update activity_images set status='approved' where business_id=$1 and status='pending'",[parseInt(req.params.id)||0]).catch(()=>{});
   await logAct(req,'businesses',req.params.id,st==='published'?'approve':'reject',null);res.json({ok:true,state:st})});
 
  // categories, business detail, map data
@@ -78,7 +86,9 @@ module.exports=function make(pool,secret){
    businesses:(await pool.query(`select id,name_ar,lat,lon from businesses where state='published' and lat is not null`)).rows})});
  app.get('/api/businesses/:id',async(req,res)=>{const id=parseInt(req.params.id);if(!id)return res.status(400).json({error:'bad id'});
   const r=await pool.query(`select b.id,b.name_ar,b.description,b.address,b.phone,b.whatsapp,b.hours,b.website,b.lat,b.lon,b.operating,b.verified,b.data_origin,b.updated_at,b.region_id,rg.name_ar region_name,c.name_ar category_name from businesses b join regions rg on rg.id=b.region_id left join categories c on c.id=b.category_id where b.id=$1 and b.state='published'`,[id]);
-  if(!r.rows[0])return res.status(404).json({error:'not found'});res.json(r.rows[0])});
+  if(!r.rows[0])return res.status(404).json({error:'not found'});
+  const im=await pool.query("select id,url,alt_text,is_primary,display_order,width,height from activity_images where business_id=$1 and status='approved' order by is_primary desc,display_order,id",[id]).catch(()=>({rows:[]}));
+  res.json({...r.rows[0],images:im.rows})});
  app.get('/api/admin/me',NEED(null),async(req,res)=>{res.json({id:req.u.id,email:req.u.email,name:req.u.name,role:req.u.role,role_id:req.u.role_id,status:req.u.status,must_change_password:req.u.must_change_password,perms:[...req.perms]})});
  const bizFields=b=>{const t=(v,n)=>v==null||v===''?null:String(v).slice(0,n);const num=v=>v==null||v===''||isNaN(+v)?null:+v;
   return{name_ar:t(b.name_ar,120),description:t(b.description,1000),address:t(b.address,300),phone:t(b.phone,30),whatsapp:t(b.whatsapp,30),hours:t(b.hours,200),website:t(b.website,200),lat:num(b.lat),lon:num(b.lon),category_id:Number.isInteger(b.category_id)?b.category_id:null,operating:['open','temporarily_closed','closed'].includes(b.operating)?b.operating:'open'}};
@@ -207,6 +217,7 @@ module.exports=function make(pool,secret){
   ['biz.view','مشاهدة الأنشطة'],['biz.add','إضافة نشاط'],['biz.edit','تعديل نشاط'],['biz.delete','حذف نشاط'],['biz.approve','اعتماد الأنشطة'],['biz.reject','رفض الأنشطة'],['biz.review','مراجعة الأنشطة المعلقة'],
   ['content.categories','إدارة التصنيفات'],['content.images','إدارة الصور'],['content.business_data','إدارة بيانات الأنشطة'],['content.pages','إدارة الصفحات والمحتوى'],
   ['villages.view','مشاهدة القرى والمناطق'],['villages.create','إضافة قرية أو منطقة'],['villages.edit','تعديل بيانات القرى'],['villages.delete','حذف قرية أو منطقة'],['villages.verify','تغيير حالة التوثيق'],['villages.merge','دمج السجلات المكررة'],['villages.import','استيراد بيانات القرى'],['villages.export','تصدير بيانات القرى'],['geography.manage','الإدارة الكاملة للجغرافيا'],['reports.audit','مشاهدة سجل التدقيق'],['reports.export','تصدير التقارير'],['reports.stats','مشاهدة إحصائيات النظام'],
+  ['media.view','مشاهدة صور الأنشطة'],['media.review','اعتماد أو رفض الصور'],['media.edit','ترتيب الصور وتحديد الرئيسية'],['media.delete','حذف الصور'],
   ['system.settings','إدارة الإعدادات'],['system.backups','إدارة النسخ الاحتياطية'],['system.permissions','إدارة الصلاحيات العامة']];
  app.get('/api/admin/permissions',NEED(null),async(req,res)=>{res.json(CATALOG.map(([key,label_ar])=>({key,label_ar})))});
  // roles CRUD
@@ -275,5 +286,63 @@ module.exports=function make(pool,secret){
  // audit (read-only for every role; no endpoint may modify it)
  app.get('/api/admin/audit',NEED('reports.audit'),async(req,res)=>{const r=await pool.query('select a.id,a.at,a.table_name,a.row_id,a.action,a.result,a.ip,u.email user_email,u.name user_name from audit_log a left join users u on u.id=a.user_id order by a.id desc limit 200');res.json(r.rows)});
  app.use((e,req,res,n)=>{console.error(e.message);res.status(500).json({error:'server error'})});
+ // ---- Phase C: activity images (media) ----
+ app.post('/api/uploads/sign',subLimit,async(req,res)=>{
+  if(!cloudOk())return res.status(503).json({error:'media storage not configured'});
+  const bid=parseInt((req.body||{}).business_id)||0;if(!bid)return res.status(400).json({error:'business_id required'});
+  const b=await pool.query('select id,state from businesses where id=$1',[bid]);if(!b.rows[0])return res.status(404).json({error:'unknown business'});
+  const pu=await optUser(req);const admin=canMedia(pu,'media.edit');
+  if(b.rows[0].state==='published'&&!admin)return res.status(403).json({error:'published businesses accept images via admin only'});
+  const c=await pool.query("select count(*) c from activity_images where business_id=$1 and status<>'rejected'",[bid]);
+  const remaining=MAX_IMGS-+c.rows[0].c;if(remaining<=0)return res.status(400).json({error:'max images reached',max:MAX_IMGS});
+  const ts=Math.floor(Date.now()/1000),folder='mahalla/biz_'+bid;
+  res.json({cloud:CLD.cloud,key:CLD.key,timestamp:ts,folder,signature:cldSign({folder,timestamp:ts}),remaining,max_bytes:MAX_IMG_MB*1048576,formats:IMG_FMTS})});
+ const regImage=async(req,res,adminMode)=>{
+  if(!cloudOk())return res.status(503).json({error:'media storage not configured'});
+  const bid=parseInt(req.params.id)||0;const b=await pool.query('select id,state from businesses where id=$1',[bid]);if(!b.rows[0])return res.status(404).json({error:'unknown business'});
+  const pu=await optUser(req);const admin=canMedia(pu,'media.edit');
+  if(adminMode&&!admin)return res.status(403).json({error:'forbidden'});
+  if(b.rows[0].state==='published'&&!admin)return res.status(403).json({error:'published businesses accept images via admin only'});
+  const{public_id,url,bytes,format,width,height,alt_text}=req.body||{};
+  if(typeof public_id!=='string'||!new RegExp('^mahalla/biz_'+bid+'/[\\w-]+$').test(public_id))return res.status(400).json({error:'bad public_id'});
+  if(typeof url!=='string'||!url.startsWith('https://res.cloudinary.com/'+CLD.cloud+'/'))return res.status(400).json({error:'bad url'});
+  if(!IMG_FMTS.includes(String(format||'').toLowerCase()))return res.status(400).json({error:'unsupported format'});
+  if(bytes&&+bytes>MAX_IMG_MB*1048576)return res.status(400).json({error:'file too large'});
+  const c=await pool.query("select count(*) c from activity_images where business_id=$1 and status<>'rejected'",[bid]);
+  if(+c.rows[0].c>=MAX_IMGS)return res.status(400).json({error:'max images reached',max:MAX_IMGS});
+  const r=await pool.query(`insert into activity_images(business_id,public_id,url,format,bytes,width,height,alt_text,is_primary,display_order,uploaded_by,uploader_label,status)
+   values($1,$2,$3,$4,$5,$6,$7,$8,$9,coalesce((select max(display_order)+1 from activity_images where business_id=$1),0),$10,$11,$12) returning id,url,is_primary,status`,
+   [bid,public_id,url,String(format).toLowerCase(),bytes?+bytes:null,width?+width:null,height?+height:null,alt_text?String(alt_text).slice(0,200):null,+c.rows[0].c===0,admin?pu.u.id:null,admin?null:'community',admin?'approved':'pending']);
+  await logAct(req,'activity_images',r.rows[0].id,'create',{business_id:bid});res.status(201).json(r.rows[0])};
+ app.post('/api/businesses/:id/images',subLimit,async(req,res)=>{const pu=await optUser(req);
+  if(canMedia(pu,'media.edit'))return regImage(req,res,true);
+  const b=await pool.query('select state from businesses where id=$1',[parseInt(req.params.id)||0]);
+  if(b.rows[0]&&b.rows[0].state==='published')return res.status(403).json({error:'published businesses accept images via admin only'});
+  return regImage(req,res,false)});
+ app.post('/api/admin/businesses/:id/images',NEED('media.edit'),async(req,res)=>regImage(req,res,true));
+ app.get('/api/admin/media',NEED('media.view'),async(req,res)=>{const st=['pending','approved','rejected'].includes(req.query.status)?req.query.status:null;
+  const r=await pool.query(`select i.*,b.name_ar business_name,u.email uploader_email from activity_images i join businesses b on b.id=i.business_id left join users u on u.id=i.uploaded_by
+   where ($1::text is null or i.status=$1) order by case i.status when 'pending' then 0 else 1 end,i.business_id,i.display_order limit 300`,[st]);res.json(r.rows)});
+ app.patch('/api/admin/media/:id',NEED(null),async(req,res)=>{const id=parseInt(req.params.id)||0;
+  const cur=await pool.query('select * from activity_images where id=$1',[id]);if(!cur.rows[0])return res.status(404).json({error:'not found'});
+  const b=req.body||{};const sets=[],vals=[];
+  if(b.status!==undefined){if(!hasP(req,'media.review'))return res.status(403).json({error:'media.review required'});
+   if(!['pending','approved','rejected'].includes(b.status))return res.status(400).json({error:'bad status'});sets.push('status=$'+(vals.length+1));vals.push(b.status)}
+  if(b.alt_text!==undefined){if(!hasAny(req,'media.edit','media.review'))return res.status(403).json({error:'forbidden'});sets.push('alt_text=$'+(vals.length+1));vals.push(String(b.alt_text).slice(0,200))}
+  if(b.display_order!==undefined){if(!hasP(req,'media.edit'))return res.status(403).json({error:'media.edit required'});sets.push('display_order=$'+(vals.length+1));vals.push(+b.display_order||0)}
+  if(!sets.length)return res.status(400).json({error:'nothing to update'});
+  vals.push(id);await pool.query('update activity_images set '+sets.join(',')+' where id=$'+vals.length,vals);
+  await logAct(req,'activity_images',id,'update',b);res.json({ok:true})});
+ app.post('/api/admin/media/:id/primary',NEED('media.edit'),async(req,res)=>{const id=parseInt(req.params.id)||0;
+  const cur=await pool.query('select business_id from activity_images where id=$1',[id]);if(!cur.rows[0])return res.status(404).json({error:'not found'});
+  await pool.query('update activity_images set is_primary=(id=$1) where business_id=$2',[id,cur.rows[0].business_id]);
+  await logAct(req,'activity_images',id,'primary',null);res.json({ok:true})});
+ app.delete('/api/admin/media/:id',NEED('media.delete'),async(req,res)=>{const id=parseInt(req.params.id)||0;
+  const cur=await pool.query('delete from activity_images where id=$1 returning public_id,business_id',[id]);if(!cur.rows[0])return res.status(404).json({error:'not found'});
+  await logAct(req,'activity_images',id,'delete',{public_id:cur.rows[0].public_id});
+  if(cloudOk()){const ts=Math.floor(Date.now()/1000),pid=cur.rows[0].public_id;
+   await fetch(`https://api.cloudinary.com/v1_1/${CLD.cloud}/image/destroy`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({public_id:pid,timestamp:ts,api_key:CLD.key,signature:cldSign({public_id:pid,timestamp:ts})})}).catch(()=>{})}
+  res.json({ok:true})});
+
  return app};
 module.exports.hashPw=hashPw;
