@@ -308,6 +308,6 @@ module.exports=function(app,pool,H){
     await pool.query("update import_rows set status='dup_possible' where id=$1",[r.id]);rest++}}
   await pool.query("update import_batches set status='rolled_back' where id=$1",[id]);
   await logAct(req,'import',id,'rollback',{deleted:del,restored:rest,kept:keep});
-  res.json({ok:true,deleted:del,restored:rest,kept})});
+  res.json({ok:true,deleted:del,restored:rest,kept:keep})});
 };
 function hasAny(req,...ks){return req.perms.has('*')||ks.some(k=>req.perms.has(k))}
