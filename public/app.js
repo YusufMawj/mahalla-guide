@@ -288,6 +288,7 @@ async function importPage(){setSEO('استيراد الأنشطة بالجملة
   $('#iprev').innerHTML=`<div class="card"><b>2. معاينة (${j.total} صف)</b><p class="note">جاهز: ${j.ready} · أخطاء: ${j.invalid} · قرى غير معروفة: ${j.unknown_geo} · أقسام غير معروفة: ${j.unknown_cat} · مكرر مؤكد: ${j.dup_exact} · مكرر محتمل: ${j.dup_possible}</p>
   <input id="isq" placeholder="بحث في المعاينة"> <label><input type="checkbox" id="iprob"> الصفوف التي تحتاج مراجعة فقط</label>
   <div style="overflow-x:auto"><table id="itab"><thead><tr><th>#</th><th>النشاط</th><th>القرية</th><th>القسم</th><th>الحالة</th><th>الإجراء</th></tr></thead><tbody></tbody></table></div>
+  <p style="margin-top:10px"><b>صور الأنشطة (اختياري):</b> <span class="note">ملف ZIP - اسم كل صورة = رقم الصف في الملف أو اسم النشاط بالضبط</span><br><input type="file" id="izip" accept=".zip,application/zip"> <button class="btn" id="izup">رفع الصور</button> <span id="izmsg" class="note"></span></p>
   <button class="p" id="iexec">3. تنفيذ الاستيراد</button> <span id="iprog" class="note"></span></div>`;
   const tb=$('#itab tbody');
   const render=rows2=>{tb.innerHTML=rows2.map(r=>`<tr data-rid="${r.id}">
@@ -298,6 +299,13 @@ async function importPage(){setSEO('استيراد الأنشطة بالجملة
    <td><span class="badge">${BST[r.status]||r.status}</span>${r.error?`<br><small class="note">${esc(r.error)}</small>`:''}</td>
    <td><select data-dec><option value="new" ${r.decision==='new'?'selected':''}>استيراد جديد</option><option value="skip" ${(!r.decision||r.decision==='skip')?'selected':''}>تخطي</option>${r.match_business_id?`<option value="update" ${r.decision==='update'?'selected':''}>تحديث الموجود #${r.match_business_id}</option>`:''}<option value="exclude">استبعاد</option></select></td></tr>`).join('')};
   render(rows);
+  $('#izup').onclick=async()=>{const f=$('#izip').files[0];if(!f)return;
+   $('#izmsg').textContent='جاري رفع الصور وربطها… ('+Math.round(f.size/1024)+'KB)';
+   const b64=await new Promise(ok=>{const fr=new FileReader();fr.onload=()=>ok(fr.result.split(',')[1]);fr.readAsDataURL(f)});
+   const zr=await aapi('/admin/import/'+j.batch_id+'/images',{method:'POST',body:{content_base64:b64}});
+   if(zr.s!==200){$('#izmsg').textContent='تعذر: '+(zr.j&&zr.j.error||zr.s);return}
+   $('#izmsg').textContent='رُبطت '+zr.j.matched+' صورة'+(zr.j.unmatched.length?' · لم تُطابق: '+zr.j.unmatched.join('، '):'')+(zr.j.bad_type.length?' · ليست صورًا: '+zr.j.bad_type.join('، '):'')+(zr.j.too_big.length?' · كبيرة: '+zr.j.too_big.join('، '):'')+(zr.j.failed.length?' · فشل الرفع: '+zr.j.failed.join('، '):'');
+   const d2=await aapi('/admin/import/'+j.batch_id);if(d2.s===200){rows.length=0;rows.push(...d2.j.rows);render(rows)}};
   const filt=()=>{const q=($('#isq').value||'').trim();const prob=$('#iprob').checked;
    render(rows.filter(r=>(!q||(r.raw.activity_name||'').includes(q))&&(!prob||!['pending','imported','updated'].includes(r.status))))};
   $('#isq').oninput=filt;$('#iprob').onchange=filt;
