@@ -236,12 +236,12 @@ module.exports=function(app,pool,H){
   if(b.rows[0].status!=='done')return res.status(409).json({error:'only a finished batch can be rolled back'});
   const rows=(await pool.query("select * from import_rows where batch_id=$1 and status in('imported','updated')",[id])).rows;
   let del=0,rest=0,keep=0;
+  // fast path: batch-delete imported rows whose business is still pending with no images
+  const d=await pool.query(`delete from businesses b where b.state='pending' and b.id in(select business_id from import_rows where batch_id=$1 and status='imported' and business_id is not null) and not exists(select 1 from activity_images ai where ai.business_id=b.id) returning b.id`,[id]);
+  const delIds=d.rows.map(x=>x.id);del=delIds.length;
+  if(delIds.length)await pool.query(`update import_rows set status='skipped',business_id=null where batch_id=$1 and status='imported' and business_id=any($2::int[])`,[id,delIds]);
+  keep=(await pool.query("select count(*) c from import_rows where batch_id=$1 and status='imported' and business_id is not null",[id])).rows[0].c|0;
   for(const r of rows){
-   if(r.status==='imported'&&r.business_id){
-    const imgs=await pool.query('select count(*) c from activity_images where business_id=$1',[r.business_id]);
-    const biz=await pool.query('select state from businesses where id=$1',[r.business_id]);
-    if(biz.rows[0]&&biz.rows[0].state==='pending'&&+imgs.rows[0].c===0){await pool.query('delete from businesses where id=$1',[r.business_id]);await pool.query("update import_rows set status='skipped',business_id=null where id=$1",[r.id]);del++}
-    else keep++;continue}
    if(r.status==='updated'&&r.prev&&r.business_id){
     const p=r.prev;
     await pool.query(`update businesses set region_id=$2,category_id=$3,name_ar=$4,address=$5,phone=$6,whatsapp=$7,website=$8,facebook=$9,instagram=$10,description=$11,lat=$12,lon=$13,updated_at=now() where id=$1`,
