@@ -13,7 +13,7 @@ const XLSX=require('xlsx'),crypto=require('crypto');
 module.exports=function(app,pool,H){
  const{NEED,logAct,hasP,CLD,cldSign,MAX_IMG_MB}=H;
  const HEADERS=['activity_name','village_name','category','address','description','phone','latitude','longitude','whatsapp','website','facebook','instagram','image_url','source','verification_status'];
- const TEMPLATE_ROWS=[['نشاط تجريبي للحلويات','المحلة الكبرى','حلويات','شارع الجمهورية','وصف مختصر للنشاط','0402222333','30.969','31.167','01000000000','https://example.com','https://facebook.com/page','https://instagram.com/acct','https://example.com/image.jpg','مصدر البيانات','unverified']];
+ const TEMPLATE_ROWS=[['نشاط تجريبي للحلويات','حي أول المحلة الكبرى','المطاعم والأطعمة','شارع الجمهورية','وصف مختصر للنشاط','0402222333','30.969','31.167','01000000000','https://example.com','https://facebook.com/page','https://instagram.com/acct','https://example.com/image.jpg','مصدر البيانات','unverified']];
  const digits=s=>String(s||'').replace(/\D/g,'');
  const okPhone=s=>{if(s==null||String(s).trim()==='')return true;let t=String(s).replace(/[٠-٩]/g,d=>String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));t=t.replace(/[\s\-+()]/g,'');return /^\d{7,15}$/.test(t)};
  const okCoord=(v,lo,hi)=>v==null||v===''||(!isNaN(+v)&&+v>=lo&&+v<=hi);
