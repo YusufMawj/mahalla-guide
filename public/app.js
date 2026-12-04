@@ -24,8 +24,9 @@ async function home(){setSEO('الرئيسية');
 
  $('#sf').onsubmit=e=>{e.preventDefault();const v=$('#vsel').value,q=$('#q').value.trim();location.hash=q?'#/search/'+encodeURIComponent(q):v?'#/r/'+v:'#/'};
  const bs=await api('/businesses');$('#latest').className=bs.length?'grid':'empty';$('#latest').innerHTML=bs.length?bs.slice(-6).map(bizCard).join(''):'لا توجد أنشطة منشورة بعد. كن أول من يضيف نشاطه، وسيُنشر بعد مراجعة الإدارة.'}
-async function villages(){setSEO('القرى');const vs=await api('/regions?level=village');
- app.innerHTML=`<h2>قرى مركز المحلة الكبرى (${vs.length})</h2><p class="note">كل قرية معها حالة التحقق من تبعيتها الإدارية.</p><div class="grid">${vs.map(v=>`<a class="card" href="#/r/${v.id}"><h3>${esc(v.name_ar)}</h3>${badge(v.status)}</a>`).join('')}</div>`}
+async function villages(){setSEO('القرى');const vs=await api('/regions?level=village'),us=await api('/regions?level=local_unit'),ds=await api('/regions?level=district'),sh=await api('/regions?level=shiyakha');
+ const sec=(t,arr)=>arr.length?`<h2>${t}</h2><div class="grid">${arr.map(v=>`<a class="card" href="#/r/${v.id}"><h3>${esc(v.name_ar)}</h3>${badge(v.status)}</a>`).join('')}</div>`:'';
+ app.innerHTML=`<h2>مناطق دليل المحلة الكبرى</h2><p class="note">كل منطقة معها حالة التحقق من تبعيتها الإدارية.</p>${sec('مدينة المحلة الكبرى - الأحياء',ds)}${sec('مدينة المحلة الكبرى - الشياخات',sh)}${sec('الوحدات المحلية بالمركز',us)}${sec('قرى مركز المحلة الكبرى ('+vs.length+')',vs)}`}
 async function region(id){const r=await api('/regions/'+id);if(r.error){app.innerHTML='<div class="empty">غير موجود</div>';return}
  setSEO(r.name_ar,`صفحة ${r.name_ar} في دليل المحلة الكبرى`);
  const kids=await api('/regions?parent='+id),bs=await api('/businesses?region='+id);
@@ -37,13 +38,13 @@ async function region(id){const r=await api('/regions/'+id);if(r.error){app.inne
 async function search(q){setSEO('بحث: '+q);const r=await api('/search?q='+encodeURIComponent(q));
  app.innerHTML=`<h2>نتائج البحث عن «${esc(q)}»</h2>${r.message?`<div class="empty">${esc(r.message)}. جرّب اسم قرية أو أضف النشاط.</div>`:''}
  <div class="grid">${r.regions.map(x=>`<a class="card" href="#/r/${x.id}"><h3>${esc(x.name_ar)}</h3>${badge(x.status)}</a>`).join('')}${r.businesses.map(bizCard).join('')}</div>`}
-async function add(){setSEO('أضف نشاطك');const vs=await api('/regions?level=village'),us=await api('/regions?level=local_unit'),cats=await api('/categories');
+async function add(){setSEO('أضف نشاطك');const vs=await api('/regions?level=village'),us=await api('/regions?level=local_unit'),ds=await api('/regions?level=district'),sh=await api('/regions?level=shiyakha'),cats=await api('/categories');
  const pre=new URLSearchParams((location.hash.split('?')[1]||'')).get('region')||'';
  app.innerHTML=`<h2>أضف نشاطك التجاري</h2><p class="note">يُراجع طلبك من الإدارة قبل النشر، ولا يظهر مباشرة.</p>
- <form id="af"><input name="name_ar" placeholder="اسم النشاط" required maxlength="120"><select name="region_id" required><option value="">اختر القرية أو الوحدة</option>${[...us,...vs].map(v=>`<option value="${v.id}" ${String(v.id)===pre?'selected':''}>${esc(v.name_ar)}</option>`).join('')}</select><select name="category_id"><option value="">القسم</option>${cats.map(c=>`<option value="${c.id}">${esc(c.name_ar)}</option>`).join('')}</select><input name="address" placeholder="العنوان"><textarea name="description" placeholder="وصف مختصر" maxlength="1000"></textarea><input name="phone" placeholder="رقم الهاتف" inputmode="tel">
+ <form id="af"><input name="name_ar" placeholder="اسم النشاط" required maxlength="120"><select name="region_id" required><option value="">اختر الحي أو القرية</option>${[['مدينة المحلة الكبرى - الأحياء',ds],['مدينة المحلة الكبرى - الشياخات',sh],['الوحدات المحلية',us],['القرى',vs]].map(g=>g[1].length?`<optgroup label="${g[0]}">${g[1].map(v=>`<option value="${v.id}" ${String(v.id)===pre?'selected':''}>${esc(v.name_ar)}</option>`).join('')}</optgroup>`:'').join('')}</select><select name="category_id"><option value="">القسم</option>${cats.map(c=>`<option value="${c.id}">${esc(c.name_ar)}</option>`).join('')}</select><input name="address" placeholder="العنوان"><textarea name="description" placeholder="وصف مختصر" maxlength="1000"></textarea><input name="phone" placeholder="رقم الهاتف" inputmode="tel">
  <h3>صور النشاط <small class="note">(اختياري، حتى 10 صور، كل صورة حتى 5MB)</small></h3>
  <div id="dz" class="dz">اسحب الصور هنا أو</div>
- <input type="file" id="pf" accept=".jpg,.jpeg,.png,image/jpeg,image/png,image/webp" multiple hidden>
+ <input type="file" id="pf" accept=".jpg,.jpeg,.png,.webp,.heic,.heif,image/jpeg,image/png,image/webp,image/heic,image/heif" multiple hidden>
  <input type="file" id="pc" accept="image/*" capture="environment" hidden>
  <p><button type="button" class="btn" id="pfb">إضافة صور النشاط</button> <button type="button" class="btn" id="pcb">فتح الكاميرا</button> <span class="note" id="pcn">0 صورة</span></p>
  <div id="pg" class="pg"></div><p id="pmsg" class="note"></p>
