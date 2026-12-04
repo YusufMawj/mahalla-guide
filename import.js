@@ -10,6 +10,7 @@ function parseCSV(text){const rows=[];let row=[],cur='',q=false;
  if(cur!==''||row.length){row.push(cur);rows.push(row)}
  return rows}
 const XLSX=require('xlsx'),crypto=require('crypto');
+const JSZip=require('jszip');
 module.exports=function(app,pool,H){
  const{NEED,logAct,hasP,CLD,cldSign,MAX_IMG_MB}=H;
  const HEADERS=['activity_name','village_name','category','address','description','phone','latitude','longitude','whatsapp','website','facebook','instagram','image_url','source','verification_status'];
@@ -130,6 +131,57 @@ module.exports=function(app,pool,H){
   const csv=['row,activity_name,village_name,category,status,error',...rows.rows.map(r=>[r.row_num,r.raw.activity_name,r.raw.village_name,r.raw.category,r.status,r.error].map(esc).join(','))].join('\n');
   res.set({'content-type':'text/csv; charset=utf-8','content-disposition':'attachment; filename="import-'+id+'-errors.csv"'}).send('﻿'+csv)});
  // --- execute
+ function sniffImg(buf){
+  if(buf.length>3&&buf[0]===0xFF&&buf[1]===0xD8)return 'jpg';
+  if(buf.length>8&&buf[0]===0x89&&buf[1]===0x50&&buf[2]===0x4E&&buf[3]===0x47)return 'png';
+  if(buf.length>12&&buf.slice(0,4).toString('ascii')==='RIFF'&&buf.slice(8,12).toString('ascii')==='WEBP')return 'webp';
+  if(buf.length>12&&buf.slice(4,8).toString('ascii')==='ftyp'){const br=buf.slice(8,12).toString('ascii');if(br.startsWith('heic')||br.startsWith('heix')||br.startsWith('hevc')||br.startsWith('mif1'))return 'heic'}
+  return null}
+ app.post('/api/admin/import/:id/images',NEED('activities.import'),async(req,res)=>{
+  const id=parseInt(req.params.id)||0;
+  const b=await pool.query('select * from import_batches where id=$1',[id]);
+  if(!b.rows[0])return res.status(404).json({error:'not found'});
+  if(b.rows[0].status!=='preview')return res.status(409).json({error:'يمكن رفع الصور فقط لدفعة في مرحلة المعاينة'});
+  const{content_base64}=req.body||{};
+  if(!content_base64)return res.status(400).json({error:'empty'});
+  if(!CLD.cloud)return res.status(503).json({error:'التخزين الدائم غير مهيأ'});
+  let zip;try{zip=await JSZip.loadAsync(Buffer.from(String(content_base64),'base64'))}catch(e){return res.status(400).json({error:'تعذر قراءة ملف ZIP'})}
+  const rows=(await pool.query('select id,row_num,raw from import_rows where batch_id=$1',[id])).rows;
+  const byNum={};
+  for(const r of rows)byNum[r.row_num]=r;
+  const entries=Object.values(zip.files).filter(f=>!f.dir&&!f.name.split('/').pop().startsWith('.'));
+  if(!entries.length)return res.status(400).json({error:'ملف ZIP فارغ'});
+  if(entries.length>100)return res.status(400).json({error:'الحد الأقصى 100 صورة في الملف الواحد'});
+  // match non-numeric filenames to row activity names with the SQL normalizer (Arabic-aware)
+  const nameKeys=entries.map(f=>f.name.split('/').pop().replace(/\.[^.]+$/,'')).filter(b2=>!/^\d+$/.test(b2));
+  const byName={};
+  if(nameKeys.length){const nm=await pool.query(`select v k,r.id from unnest($1::text[]) v join import_rows r on r.batch_id=$2 and ar_norm(coalesce(r.raw->>'activity_name',''))=ar_norm(v)`,[nameKeys,id]);
+   for(const m of nm.rows)if(!byName[m.k])byName[m.k]=rows.find(r=>r.id===m.id)}
+  let matched=0;const unmatched=[],bad_type=[],too_big=[],failed=[];
+  let totalBytes=0;
+  for(const f of entries){
+   const base=f.name.split('/').pop().replace(/\.[^.]+$/,'');
+   const buf=await f.async('nodebuffer');
+   totalBytes+=buf.length;
+   if(totalBytes>25*1048576){too_big.push(f.name+' (الحجم الكلي تجاوز 25MB)');break}
+   const fmt=sniffImg(buf);
+   if(!fmt){bad_type.push(f.name);continue}
+   if(buf.length>MAX_IMG_MB*1048576){too_big.push(f.name);continue}
+   let row=null;
+   if(/^\d+$/.test(base))row=byNum[+base]||null;
+   if(!row)row=byName[base]||null;
+   if(!row){unmatched.push(f.name);continue}
+   try{
+    const ts=Math.floor(Date.now()/1000),folder='mahalla/import_batch_'+id,pub='r'+row.id;
+    const fd=new FormData();fd.append('file',new Blob([buf],{type:'image/'+(fmt==='jpg'?'jpeg':fmt)}));fd.append('api_key',CLD.key);fd.append('timestamp',ts);fd.append('folder',folder);fd.append('public_id',pub);fd.append('overwrite','true');fd.append('signature',cldSign({folder,public_id:pub,overwrite:'true',timestamp:ts}));
+    const up=await fetch('https://api.cloudinary.com/v1_1/'+CLD.cloud+'/image/upload',{method:'POST',body:fd,signal:AbortSignal.timeout(30000)});
+    const uj=await up.json();
+    if(up.ok&&uj.public_id&&['jpg','jpeg','png','webp','heic','heif'].includes(String(uj.format||'').toLowerCase())){
+     await pool.query("update import_rows set image_public_id=$3,image_url=$4,image_format=$5,image_bytes=$6,image_note='image attached from zip' where id=$1 and batch_id=$2",[row.id,id,uj.public_id,uj.secure_url,String(uj.format).toLowerCase(),uj.bytes||buf.length]);
+     matched++}
+    else failed.push(f.name)}catch(ue){failed.push(f.name)}}
+  await logAct(req,'import',id,'images_zip',{matched,unmatched:unmatched.length,bad_type:bad_type.length,too_big:too_big.length,failed:failed.length});
+  res.json({ok:true,matched,unmatched,bad_type,too_big,failed})});
  app.post('/api/admin/import/:id/execute',NEED('activities.import.execute'),async(req,res)=>{
   const id=parseInt(req.params.id)||0;
   const b=await pool.query('select * from import_batches where id=$1',[id]);
@@ -168,7 +220,14 @@ module.exports=function(app,pool,H){
      await client.query(`update import_rows ir set status='imported',business_id=m.bid from (select * from unnest($1::bigint[],$2::int[])) as m(rid,bid) where ir.id=m.rid`,
       [news.map(r=>r.id),news.map(r=>byRid[r.id]||null)]);
      for(const r of news){r.business_id=byRid[r.id];imported++}
-     for(const r of news){const raw=r.raw;if(!raw.image_url||!r.business_id||!CLD.cloud)continue;
+     const zipImg=news.filter(r=>r.business_id&&r.image_public_id);
+     if(zipImg.length){
+      await client.query(`insert into activity_images(business_id,public_id,url,format,bytes,alt_text,is_primary,display_order,uploaded_by,uploader_label,status)
+       select u.business_id,u.public_id,u.url,u.format,u.bytes,u.alt,true,0,$1,'import','pending'
+       from unnest($2::int[],$3::text[],$4::text[],$5::text[],$6::int[],$7::text[]) as u(business_id,public_id,url,format,bytes,alt)`,
+       [req.user.id,zipImg.map(r=>r.business_id),zipImg.map(r=>r.image_public_id),zipImg.map(r=>r.image_url),zipImg.map(r=>r.image_format||'jpg'),zipImg.map(r=>r.image_bytes||null),zipImg.map(r=>String(r.raw.activity_name).slice(0,200))]);
+      await client.query(`update import_rows ir set image_note='image imported' from (select * from unnest($1::bigint[])) as u(rid) where ir.id=u.rid`,[zipImg.map(r=>r.id)])}
+     for(const r of news){const raw=r.raw;if(r.image_public_id)continue;if(!raw.image_url||!r.business_id||!CLD.cloud)continue;
       try{const img=await fetch(raw.image_url,{signal:AbortSignal.timeout(12000)});
        if(!img.ok){await client.query("update import_rows set image_note='image url fetch failed' where id=$1",[r.id]);continue}
        const ct=img.headers.get('content-type')||'';const buf=Buffer.from(await img.arrayBuffer());
